@@ -26,6 +26,7 @@ import 'services/native_ad_cache.dart';
 import 'services/lock_state_controller.dart';
 import 'services/premium_access_service.dart';
 import 'services/puzzle_queue_service.dart';
+import 'services/puzzle_moves.dart';
 import 'services/stats_repository.dart';
 import 'ui.dart';
 
@@ -1919,6 +1920,21 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     }
 
     if (_fenKey4(pendingFen) != _fenKey4(test.fen)) {
+      // Any move that delivers checkmate solves the puzzle, even if it isn't
+      // the stored solution move.
+      final mated = checkmatingMoveResult(engine.fen, pendingFen);
+      if (mated != null) {
+        _engine = mated;
+        _progressIndex = puzzle.solutionUci.length;
+        _positionFen = mated.fen;
+        _pendingUserFen = null;
+        _setBoardFen(_positionFen);
+        _markPuzzleSolved(puzzle, recordStats: true);
+        _stopChecking();
+        setState(() {});
+        _handlePuzzleSolved();
+        return;
+      }
       _stopChecking();
       _attemptsThisPuzzle += 1;
       _snack("Wrong ❌");
