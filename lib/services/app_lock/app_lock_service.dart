@@ -102,6 +102,9 @@ abstract class AppLockService {
 
   Future<String?> getOwnAppId() async => null;
 
+  /// Folder for cached app icon files, or null where icons aren't cached.
+  Future<String?> getIconCacheDir() async => null;
+
   Future<List<Map<String, dynamic>>> getLockableApps() async =>
       <Map<String, dynamic>>[];
 
@@ -182,6 +185,17 @@ class AndroidAppLockService extends AppLockService {
           false;
     } catch (_) {
       return false;
+    }
+  }
+
+  @override
+  Future<String?> getIconCacheDir() async {
+    try {
+      final dir =
+          (await _channel.invokeMethod<String>("getIconCacheDir"))?.trim();
+      return dir == null || dir.isEmpty ? null : dir;
+    } catch (_) {
+      return null;
     }
   }
 

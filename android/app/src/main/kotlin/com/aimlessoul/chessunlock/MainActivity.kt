@@ -112,6 +112,10 @@ class MainActivity : FlutterActivity() {
                     result.success(packageName)
                 }
 
+                "getIconCacheDir" -> {
+                    result.success(java.io.File(cacheDir, "app_icons").absolutePath)
+                }
+
                 "consumeOpenPuzzleRequest" -> {
                     result.success(PrefBridge.consumeOpenPuzzleRequest(applicationContext))
                 }

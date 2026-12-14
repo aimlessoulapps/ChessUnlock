@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -29,6 +30,7 @@ import 'services/premium_access_service.dart';
 import 'services/puzzle_queue_service.dart';
 import 'services/puzzle_moves.dart';
 import 'services/analytics_consent.dart';
+import 'services/icon_file_cache.dart';
 import 'services/stats_repository.dart';
 import 'ui.dart';
 
@@ -481,6 +483,12 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
   // Icons cache
   Map<String, Uint8List> _iconsByPkg = {};
   Map<String, String> _iconBase64ByPkg = {};
+  Future<IconFileCache?>? _iconFileCacheFuture;
+
+  Future<IconFileCache?> _iconFileCache() =>
+      _iconFileCacheFuture ??= _appLock.getIconCacheDir().then(
+            (dir) => dir == null ? null : IconFileCache(Directory(dir)),
+          );
   Future<void>? _lockedIconCacheLoadFuture;
   bool _lockedIconPrefetchScheduled = false;
   bool _lockedIconPrefetchInFlight = false;
@@ -1186,8 +1194,8 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
       if (!mounted) return;
       if (map.isNotEmpty) {
         _iconBase64ByPkg = {..._iconBase64ByPkg, ...base64ByPkg};
-        unawaited(_persistLockedAppIconCache(lockedPackages));
         setState(() => _iconsByPkg = {..._iconsByPkg, ...map});
+        unawaited(_persistLockedAppIconCache(lockedPackages));
       }
     } catch (_) {
       // ignore
@@ -1203,6 +1211,17 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
   }
 
   Future<void> _restoreCachedLockedAppIcons() async {
+    final fileCache = await _iconFileCache();
+    if (fileCache != null) {
+      await _migrateLockedAppIconPrefsToFiles(fileCache);
+      final lockedPackages = {..._lockedPackages};
+      if (lockedPackages.isEmpty) return;
+      final restored = await fileCache.read(lockedPackages);
+      if (mounted && restored.isNotEmpty) {
+        setState(() => _iconsByPkg = {..._iconsByPkg, ...restored});
+      }
+      return;
+    }
     try {
       final prefs = await _prefsFuture;
       final raw = prefs.getString(_kLockedAppIconCache);
@@ -1241,7 +1260,40 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     }
   }
 
+  /// One-time move of the old base64 prefs cache into icon files.
+  Future<void> _migrateLockedAppIconPrefsToFiles(IconFileCache cache) async {
+    try {
+      final prefs = await _prefsFuture;
+      final raw = prefs.getString(_kLockedAppIconCache);
+      if (raw == null) return;
+      final icons = <String, Uint8List>{};
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          for (final entry in decoded.entries) {
+            final pkg = entry.key.toString().trim();
+            final bytes =
+                decodeIconPngBase64(entry.value?.toString().trim() ?? "");
+            if (pkg.isNotEmpty && bytes != null) icons[pkg] = bytes;
+          }
+        }
+      } catch (_) {}
+      await cache.write(icons);
+      await prefs.remove(_kLockedAppIconCache);
+    } catch (_) {}
+  }
+
   Future<void> _persistLockedAppIconCache(Set<String> lockedPackages) async {
+    final fileCache = await _iconFileCache();
+    if (fileCache != null) {
+      final icons = <String, Uint8List>{
+        for (final entry in _iconsByPkg.entries)
+          if (lockedPackages.contains(entry.key)) entry.key: entry.value,
+      };
+      await fileCache.write(icons);
+      await fileCache.retainOnly(lockedPackages);
+      return;
+    }
     try {
       final cache = <String, String>{
         for (final entry in _iconBase64ByPkg.entries)
