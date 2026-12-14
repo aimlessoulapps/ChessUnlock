@@ -1173,12 +1173,14 @@ private final class ScreenTimeSelectionPreviewPlatformView: NSObject, FlutterPla
       hostingController.view.bottomAnchor.constraint(equalTo: containerView.bottomAnchor),
     ])
 
+    #if DEBUG
     print(
       "[screen-time][ios] inline preview render started; viewId=\(viewId) apps=\(selection.applicationTokens.count) categories=\(selection.categoryTokens.count) webDomains=\(selection.webDomainTokens.count)"
     )
     if totalCount == 0 && expectedCount > 0 {
       print("[screen-time][ios] inline preview fallback used; stored selection empty but Flutter expected \(expectedCount)")
     }
+    #endif
   }
 
   func view() -> UIView {
