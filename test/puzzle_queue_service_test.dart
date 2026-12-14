@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:chess/chess.dart' as chess;
+import 'package:chessUnlock/services/beginner_puzzles.dart';
 import 'package:chessUnlock/services/puzzle_queue_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -152,4 +153,96 @@ void main() {
       expect(await requestsFor(http.Response(jsonEncode({}), 200)), 1);
     });
   });
+
+  group('Beginner puzzles', () {
+    http.Response lichessPuzzle(String id) => http.Response(
+        jsonEncode({
+          'puzzle': {
+            'id': id,
+            'rating': 9999,
+            'initialPly': 1,
+            'solution': ['e7e5'],
+          },
+          'game': {'pgn': 'e4 e5'},
+        }),
+        200);
+
+    test('serves the easiest unused one at or above the floor, by id',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final service = PuzzleQueueService(SharedPreferences.getInstance(),
+          difficultyOptions: ['normal']);
+      final requested = <String>[];
+      final client = MockClient((req) async {
+        requested.add(req.url.path);
+        return lichessPuzzle(req.url.pathSegments.last);
+      });
+      final first = await http.runWithClient(
+          () => service.nextBeginnerPuzzle(), () => client);
+      expect(first?.id, beginnerPuzzlePool.first.id);
+      // The list's rating is used, not the payload's.
+      expect(first?.rating, beginnerPuzzlePool.first.rating);
+      expect(requested.first, '/api/puzzle/${beginnerPuzzlePool.first.id}');
+
+      final second = await http.runWithClient(
+          () => service.nextBeginnerPuzzle(minRating: 700), () => client);
+      final expected =
+          beginnerPuzzlePool.firstWhere((p) => p.rating >= 700);
+      expect(second?.id, expected.id);
+    });
+
+    test('never repeats one and reports how many are left', () async {
+      SharedPreferences.setMockInitialValues({});
+      final service = PuzzleQueueService(SharedPreferences.getInstance(),
+          difficultyOptions: ['normal']);
+      final client =
+          MockClient((req) async => lichessPuzzle(req.url.pathSegments.last));
+      final top = beginnerPuzzlePool.last.rating;
+      final atTop =
+          beginnerPuzzlePool.where((p) => p.rating >= top).length;
+      expect(await service.beginnerPuzzlesLeft(minRating: top), atTop);
+      for (var i = 0; i < atTop; i++) {
+        expect(
+            await http.runWithClient(
+                () => service.nextBeginnerPuzzle(minRating: top),
+                () => client),
+            isNotNull);
+      }
+      expect(await service.beginnerPuzzlesLeft(minRating: top), 0);
+      expect(
+          await http.runWithClient(
+              () => service.nextBeginnerPuzzle(minRating: top), () => client),
+          isNull);
+    });
+
+    test('a puzzle Lichess no longer has is skipped', () async {
+      SharedPreferences.setMockInitialValues({});
+      final service = PuzzleQueueService(SharedPreferences.getInstance(),
+          difficultyOptions: ['normal']);
+      final missing = beginnerPuzzlePool.first.id;
+      final served = await http.runWithClient(
+          () => service.nextBeginnerPuzzle(),
+          () => MockClient((req) async => req.url.pathSegments.last == missing
+              ? http.Response('', 404)
+              : lichessPuzzle(req.url.pathSegments.last)));
+      expect(served?.id, beginnerPuzzlePool[1].id);
+    });
+
+    test('offline, a stored one is served instead', () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = SharedPreferences.getInstance();
+      final service =
+          PuzzleQueueService(prefs, difficultyOptions: ['normal']);
+      await http.runWithClient(
+          () => service.prefetchBeginner(),
+          () => MockClient(
+              (req) async => lichessPuzzle(req.url.pathSegments.last)));
+      final offline = PuzzleQueueService(prefs, difficultyOptions: ['normal']);
+      final served = await http.runWithClient(
+          () => offline.nextBeginnerPuzzle(),
+          () => MockClient((_) async => http.Response('', 503)));
+      expect(served?.id, beginnerPuzzlePool.first.id);
+    });
+  });
 }
+

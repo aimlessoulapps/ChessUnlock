@@ -25,6 +25,7 @@ import 'services/ad_consent_service.dart';
 import 'services/ad_units.dart';
 import 'services/practice_interstitial.dart';
 import 'services/native_ad_cache.dart';
+import 'services/level_service.dart';
 import 'services/lock_state_controller.dart';
 import 'services/premium_access_service.dart';
 import 'services/puzzle_queue_service.dart';
@@ -420,8 +421,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     "harder",
     "hardest",
   ];
-  static const String _defaultDifficulty = "normal";
-  String _difficulty = _defaultDifficulty;
+  late final LevelService _levelService = LevelService(_prefsFuture);
 
   // Shared prefs keys
   static const _kDifficulty = "puzzleDifficulty";
@@ -647,10 +647,10 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
 
   bool _premiumStatusReady = false;
   bool get _isPremium => _premiumAccess.isPremium;
-  // Free users play at the default difficulty, but the saved choice is never
-  // overwritten, so it comes back as soon as Premium is active again.
+  // Everyone plays at their automatic level. A level picked by hand counts
+  // only while Premium is active, and is kept for when Premium comes back.
   String get _effectiveDifficulty =>
-      _isPremium ? _difficulty : _defaultDifficulty;
+      _levelService.difficultyFor(premium: _isPremium);
 
   Future<void> _refreshPremiumAndEmergencyState() async {
     await _premiumAccess.refreshPremiumStatus();
@@ -770,6 +770,11 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
 
     answers[key] = answer;
     await prefs.setString(_kOnboardingAnswers, jsonEncode(answers));
+
+    if (key == "level") {
+      // The first puzzles start from this answer (placement).
+      await _levelService.startPlacement(answer);
+    }
 
     if (key == "level" ||
         key == "source" ||
@@ -1331,10 +1336,9 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     _restoreCachedLockedAppIconsInBackground();
     final prefs = await _prefsFuture;
 
-    final savedDiff = prefs.getString(_kDifficulty);
-    if (savedDiff != null && _difficultyOptions.contains(savedDiff)) {
-      _difficulty = savedDiff;
-    }
+    // Before levels moved on their own, Premium players picked one by hand.
+    // Keep that pick.
+    await _levelService.load(legacyDifficulty: prefs.getString(_kDifficulty));
 
     final solvedUntil = prefs.getInt(_kSolvedUnlockUntilMs) ?? 0;
     if (solvedUntil > DateTime.now().millisecondsSinceEpoch) {
@@ -1355,11 +1359,6 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
 
   Future<void> _saveUnlockState() => _lockState.saveUnlockState();
 
-  Future<void> _saveDifficulty() async {
-    final prefs = await _prefsFuture;
-    await prefs.setString(_kDifficulty, _difficulty);
-  }
-
   Future<void> _saveLockedPackages() => _lockState.saveLockedPackages();
 
   Future<void> _saveLockEnabledPersist() => _lockState.saveLockEnabled();
@@ -1379,6 +1378,23 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
   // =========================
   int _puzzleLoadGeneration = 0;
 
+  Future<ChessPuzzle?> _nextPuzzleFor(String diff) async {
+    if (diff != LevelService.beginner) return _puzzleQueue.nextPuzzle(diff);
+    final minRating = _levelService.beginnerMinRating;
+    final next = await _puzzleQueue.nextBeginnerPuzzle(minRating: minRating);
+    if (next != null) return next;
+    if (await _puzzleQueue.beginnerPuzzlesLeft(minRating: minRating) == 0) {
+      // Used every Beginner puzzle at this rating: move up for good.
+      await _levelService.beginnerPoolExhausted();
+      AppAnalytics.puzzleLevelChanged(
+        level: _levelService.level,
+        reason: "beginner_list_used",
+      );
+    }
+    // Offline with nothing stored: try Lichess's easiest level once.
+    return _puzzleQueue.nextPuzzle("easiest");
+  }
+
   Future<void> _showNextPuzzleForCurrentDifficulty(
       {required String reason}) async {
     if (!mounted) return;
@@ -1395,7 +1411,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
 
     ChessPuzzle? next;
     try {
-      next = await _puzzleQueue.nextPuzzle(diff);
+      next = await _nextPuzzleFor(diff);
     } catch (_) {
       // Follow the normal retry UI path, including clearing the loading state.
     }
@@ -2234,6 +2250,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     final update =
         StatsRepository.applyResult(_statsSnapshot, _puzzleResults, result);
     if (!update.counted) return;
+    unawaited(_recordLevelResult(result));
     _statSolved = update.stats.solved;
     _statBestRating = update.stats.bestRating;
     _statFirstTry = update.stats.firstTry;
@@ -2244,6 +2261,26 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
         if (mounted) _snack("Couldn't save stats.");
       }),
     );
+  }
+
+  Future<void> _recordLevelResult(PuzzleResult result) async {
+    final wasPlacing = _levelService.placing;
+    final changed = await _levelService.recordResult(
+      rating: result.rating,
+      clean: result.firstTry && !result.skipped,
+    );
+    if (wasPlacing && !_levelService.placing) {
+      AppAnalytics.puzzleLevelChanged(
+        level: _levelService.level,
+        reason: "placement_done",
+      );
+    } else if (changed) {
+      AppAnalytics.puzzleLevelChanged(
+        level: _levelService.level,
+        reason: wasPlacing ? "placement_step" : "auto",
+      );
+    }
+    if (changed && mounted) setState(() {});
   }
 
   void _markPuzzleSolved(ChessPuzzle puzzle, {required bool recordStats}) {
@@ -3644,6 +3681,8 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     );
   }
 
+  static const _autoDifficultyChoice = "auto";
+
   Future<void> _openDifficultyPicker() async {
     if (!_isPremium) {
       _openPremiumPaywall();
@@ -3677,8 +3716,20 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
                 ],
               ),
               const SizedBox(height: 8),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text("Auto"),
+                subtitle: Text(
+                  "Adjusts to how you solve. Now: "
+                  "${getDifficultyDisplayName(_levelService.level)}",
+                ),
+                trailing: _levelService.manualLevel == null
+                    ? const Icon(Icons.check_rounded)
+                    : null,
+                onTap: () => Navigator.pop(ctx, _autoDifficultyChoice),
+              ),
               ..._difficultyOptions.map((d) {
-                final isSel = d == _difficulty;
+                final isSel = d == _levelService.manualLevel;
                 return ListTile(
                   contentPadding: EdgeInsets.zero,
                   title: Text(getDifficultyDisplayName(d)),
@@ -3698,11 +3749,21 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
       await _openPremiumPaywall();
       return;
     }
-    final previousDifficulty = _difficulty;
-    setState(() => _difficulty = selected);
-    await _saveDifficulty();
-    if (selected != previousDifficulty) {
-      AppAnalytics.puzzleDifficultyChanged(selected);
+    final previousDifficulty = _effectiveDifficulty;
+    final manual = selected == _autoDifficultyChoice ? null : selected;
+    await _levelService.setManualLevel(manual);
+    if (manual == null) {
+      // Auto no longer uses the old hand-picked setting.
+      final prefs = await _prefsFuture;
+      await prefs.remove(_kDifficulty);
+    } else {
+      final prefs = await _prefsFuture;
+      await prefs.setString(_kDifficulty, manual);
+    }
+    if (!mounted) return;
+    setState(() {});
+    if (_effectiveDifficulty != previousDifficulty) {
+      AppAnalytics.puzzleDifficultyChanged(manual ?? "auto");
     }
     await _showNextPuzzleForCurrentDifficulty(reason: "difficulty");
   }

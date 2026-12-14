@@ -39,6 +39,8 @@ String titleCase(String s) =>
 
 String getDifficultyDisplayName(String difficulty) {
   return switch (difficulty.toLowerCase()) {
+    // Internal level below Easiest; never offered in the difficulty list.
+    "beginner" => "Easiest",
     "easiest" => "Easiest (900)",
     "easier" => "Easier (1200)",
     "normal" => "Normal (1500)",
@@ -1895,8 +1897,8 @@ class SettingsTab extends StatelessWidget {
                     icon: Icons.extension_rounded,
                     title: "Difficulty",
                     subtitle: isPremium
-                        ? "Controls the next puzzle request"
-                        : "Premium feature. Free uses Normal (1500)",
+                        ? "Auto adjusts as you solve, or pick a level"
+                        : "Adjusts as you solve. Premium can pick a level",
                     trailing: ConstrainedBox(
                         constraints: BoxConstraints(
                             maxWidth: min(
