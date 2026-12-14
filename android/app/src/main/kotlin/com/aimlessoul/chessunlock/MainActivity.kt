@@ -112,6 +112,10 @@ class MainActivity : FlutterActivity() {
                     result.success(packageName)
                 }
 
+                "getIconCacheDir" -> {
+                    result.success(java.io.File(cacheDir, "app_icons").absolutePath)
+                }
+
                 "consumeOpenPuzzleRequest" -> {
                     result.success(PrefBridge.consumeOpenPuzzleRequest(applicationContext))
                 }
@@ -278,6 +282,17 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun openUsageAccessSettings() {
+        // Open ChessUnlock's own Usage Access page where the phone supports
+        // it (Android 10+ on most phones); otherwise the full list.
+        val direct = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
+            .setData(android.net.Uri.parse("package:$packageName"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            startActivity(direct)
+            return
+        } catch (_: android.content.ActivityNotFoundException) {
+        } catch (_: SecurityException) {
+        }
         val intent = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         startActivity(intent)

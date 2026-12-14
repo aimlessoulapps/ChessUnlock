@@ -27,6 +27,23 @@ void main() {
     expect(find.text('Small puzzles, real progress'), findsOneWidget);
   });
 
+  testWidgets('each onboarding page is reported once when shown',
+      (tester) async {
+    final viewed = <String>[];
+    await tester.pumpWidget(MaterialApp(
+      home: OnboardingFlow(
+        onAnswerSelected: (key, answer) async {},
+        onPermissionContinue: () async {},
+        onPageViewed: (index, name) => viewed.add('$index:$name'),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(viewed, ['0:welcome']);
+    await tester.tap(find.text('Get started'));
+    await tester.pumpAndSettle();
+    expect(viewed, ['0:welcome', '1:source']);
+  });
+
   for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
     testWidgets(
         '$platform five onboarding steps retain permission and app selection',

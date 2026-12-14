@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -16,6 +17,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'firebase_options.dart';
 import 'legal_links.dart';
 import 'services/app_lock/app_lock_service.dart';
+import 'services/app_lock/blocking_paused.dart';
 import 'services/analytics_service.dart';
 import 'services/crashlytics_service.dart';
 import 'services/emergency_unlock_service.dart';
@@ -26,6 +28,9 @@ import 'services/native_ad_cache.dart';
 import 'services/lock_state_controller.dart';
 import 'services/premium_access_service.dart';
 import 'services/puzzle_queue_service.dart';
+import 'services/puzzle_moves.dart';
+import 'services/analytics_consent.dart';
+import 'services/icon_file_cache.dart';
 import 'services/stats_repository.dart';
 import 'ui.dart';
 
@@ -33,6 +38,9 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final firebaseReady = await _initializeFirebaseIfConfigured();
   if (firebaseReady) {
+    // Fix 13: apply the last known privacy consent before any analytics
+    // event; refreshed again once UMP has checked (below).
+    await AnalyticsConsent.apply();
     AppCrashlytics.initializeErrorHandling();
     AppCrashlytics.logAppOpened();
     AppCrashlytics.runDebugCrashTestIfRequested();
@@ -40,6 +48,11 @@ Future<void> main() async {
   final openPuzzleOnStart =
       await createAppLockService().consumeOpenPuzzleRequest();
   runApp(MyApp(initialTab: openPuzzleOnStart ? 1 : 0));
+  if (firebaseReady) {
+    // Runs after the UMP update/form and after the privacy options form.
+    AdConsentService.instance
+        .addListener(() => unawaited(AnalyticsConsent.apply()));
+  }
   WidgetsBinding.instance.addPostFrameCallback((_) {
     unawaited(AdConsentService.instance.initialize());
   });
@@ -412,6 +425,9 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
 
   // Shared prefs keys
   static const _kDifficulty = "puzzleDifficulty";
+  // A solved puzzle's unlock survives the app being closed, for a short time.
+  static const _kSolvedUnlockUntilMs = "unlock.solvedPendingUntilMs";
+  static const _solvedUnlockKeepFor = Duration(minutes: 10);
   static const _kOnboardingComplete = "onboardingComplete";
   static const _kOnboardingAnswers = "onboardingAnswers.v1";
   static const _kLockedAppIconCache = "lockedAppIconCache.v1";
@@ -422,6 +438,9 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
   int _statSolved = 0;
   int _statBestRating = 0;
   int _statFirstTry = 0;
+  int _statSkipped = 0;
+  List<PuzzleResult> _puzzleResults = <PuzzleResult>[];
+  bool _hintUsedThisPuzzle = false;
 
   // attempts per puzzle
   int _attemptsThisPuzzle = 0;
@@ -464,6 +483,12 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
   // Icons cache
   Map<String, Uint8List> _iconsByPkg = {};
   Map<String, String> _iconBase64ByPkg = {};
+  Future<IconFileCache?>? _iconFileCacheFuture;
+
+  Future<IconFileCache?> _iconFileCache() =>
+      _iconFileCacheFuture ??= _appLock.getIconCacheDir().then(
+            (dir) => dir == null ? null : IconFileCache(Directory(dir)),
+          );
   Future<void>? _lockedIconCacheLoadFuture;
   bool _lockedIconPrefetchScheduled = false;
   bool _lockedIconPrefetchInFlight = false;
@@ -522,7 +547,10 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
       if (!mounted) return;
       _queueExpirySync();
       if ((_ticker?.tick ?? 0) % 30 == 0) {
-        unawaited(_emergencyUnlock.refreshUsage());
+        // A failed background refresh just keeps the last known count.
+        unawaited(_emergencyUnlock
+            .refreshUsage()
+            .catchError((Object _, StackTrace __) {}));
       }
       if (_shouldRebuildForTicker()) {
         setState(() {});
@@ -586,6 +614,9 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      final waiter = _resumeWaiter;
+      _resumeWaiter = null;
+      if (waiter != null && !waiter.isCompleted) waiter.complete();
       if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
         _queueExpirySync();
       }
@@ -616,15 +647,10 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
 
   bool _premiumStatusReady = false;
   bool get _isPremium => _premiumAccess.isPremium;
+  // Free users play at the default difficulty, but the saved choice is never
+  // overwritten, so it comes back as soon as Premium is active again.
   String get _effectiveDifficulty =>
       _isPremium ? _difficulty : _defaultDifficulty;
-
-  bool _clampDifficultyForFreeUsers() {
-    if (_isPremium || _difficulty == _defaultDifficulty) return false;
-    _difficulty = _defaultDifficulty;
-    unawaited(_saveDifficulty());
-    return true;
-  }
 
   Future<void> _refreshPremiumAndEmergencyState() async {
     await _premiumAccess.refreshPremiumStatus();
@@ -632,7 +658,6 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     _premiumStatusReady = true;
     _practiceInterstitial.sync();
     await _premiumAccess.loadUnlockMinutes();
-    _clampDifficultyForFreeUsers();
     await _emergencyUnlock.refreshUsage();
     if (mounted) setState(() {});
   }
@@ -655,7 +680,6 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     _lastPremiumState = _isPremium;
     unawaited(_premiumAccess.loadUnlockMinutes());
     _resetPremiumPuzzleActionState(notify: false);
-    _clampDifficultyForFreeUsers();
     if (_isPremium) {
       _disposeRewardedAd();
     } else {
@@ -751,8 +775,25 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
         key == "distraction" ||
         key == "goal" ||
         key == "strictness") {
-      AppAnalytics.onboardingAnswer(question: key, answer: answer);
+      // The "Other" text box saves on every keystroke; log the answer only
+      // when its label changes, not once per letter.
+      final label = answer.startsWith("Other") ? "Other" : answer;
+      if (_loggedOnboardingAnswers[key] != label) {
+        _loggedOnboardingAnswers[key] = label;
+        AppAnalytics.onboardingAnswer(question: key, answer: answer);
+      }
     }
+  }
+
+  final Map<String, String> _loggedOnboardingAnswers = {};
+  Completer<void>? _resumeWaiter;
+
+  /// Completes the next time the app comes back to the foreground.
+  Future<void> _waitForAppResume({
+    Duration timeout = const Duration(minutes: 10),
+  }) {
+    final waiter = _resumeWaiter ??= Completer<void>();
+    return waiter.future.timeout(timeout, onTimeout: () {});
   }
 
   Future<NativeAppSelectionResult?> _refreshAppLockSelectionSummary({
@@ -760,6 +801,10 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
   }) async {
     final summary = await _appLock.getSelectionSummary();
     if (!mounted) return summary;
+    if (summary == null && _appLock.usesNativeAppPicker) {
+      // A failed read on iOS isn't "no apps chosen"; keep what we last knew.
+      return null;
+    }
 
     if (_sameSelectionSummary(_appLockSelectionSummary, summary)) {
       return summary;
@@ -800,6 +845,8 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
         builder: (_) => OnboardingFlow(
           onAnswerSelected: _saveOnboardingAnswer,
           onPermissionContinue: _runOnboardingPermissionSetup,
+          onPageViewed: (index, name) =>
+              AppAnalytics.onboardingPageViewed(index: index, page: name),
         ),
       ),
     );
@@ -822,13 +869,44 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     final permissionStatus = await _appLock.checkPermissions(
       requiresOverlay: false,
     );
+    final permissionName =
+        _appLock.usesNativeAppPicker ? "screen_time" : "usage_access";
+    AppAnalytics.onboardingPermissionState(
+      permission: permissionName,
+      stage: "before",
+      granted: permissionStatus.isReady,
+    );
+
+    Future<void> logAfter() async {
+      final after = await _appLock.checkPermissions(requiresOverlay: false);
+      AppAnalytics.onboardingPermissionState(
+        permission: permissionName,
+        stage: "after",
+        granted: after.isReady,
+      );
+    }
 
     switch (permissionStatus.issue) {
       case AppLockPermissionIssue.usageAccessRequired:
+        final resumed = _waitForAppResume();
         await _appLock.openUsageAccessSettings();
+        // Check again when the user comes back from Settings. If Settings
+        // never opened, don't leave onboarding waiting.
+        await Future<void>.delayed(const Duration(milliseconds: 1500));
+        if (WidgetsBinding.instance.lifecycleState ==
+                AppLifecycleState.resumed &&
+            _resumeWaiter != null) {
+          _resumeWaiter = null;
+        } else {
+          await resumed;
+        }
+        if (!mounted) return;
+        await logAfter();
         break;
       case AppLockPermissionIssue.screenTimeAuthorizationRequired:
         await _appLock.requestInitialPermissionSetup();
+        if (!mounted) return;
+        await logAfter();
         break;
       case AppLockPermissionIssue.unsupported:
         _snack(_appLock.unsupportedMessage);
@@ -913,10 +991,14 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     return parts.length >= 2 && parts[1] == "b";
   }
 
-  double get _accuracyPct {
-    if (_statSolved <= 0) return 0;
-    return (_statFirstTry / _statSolved) * 100.0;
-  }
+  double get _accuracyPct => _statsSnapshot.accuracyPct;
+
+  StatsSnapshot get _statsSnapshot => StatsSnapshot(
+        solved: _statSolved,
+        bestRating: _statBestRating,
+        firstTry: _statFirstTry,
+        skipped: _statSkipped,
+      );
 
   // compare only first 4 fields of FEN (stable across libs)
   String _fenKey4(String fen) {
@@ -1112,8 +1194,8 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
       if (!mounted) return;
       if (map.isNotEmpty) {
         _iconBase64ByPkg = {..._iconBase64ByPkg, ...base64ByPkg};
-        unawaited(_persistLockedAppIconCache(lockedPackages));
         setState(() => _iconsByPkg = {..._iconsByPkg, ...map});
+        unawaited(_persistLockedAppIconCache(lockedPackages));
       }
     } catch (_) {
       // ignore
@@ -1129,6 +1211,17 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
   }
 
   Future<void> _restoreCachedLockedAppIcons() async {
+    final fileCache = await _iconFileCache();
+    if (fileCache != null) {
+      await _migrateLockedAppIconPrefsToFiles(fileCache);
+      final lockedPackages = {..._lockedPackages};
+      if (lockedPackages.isEmpty) return;
+      final restored = await fileCache.read(lockedPackages);
+      if (mounted && restored.isNotEmpty) {
+        setState(() => _iconsByPkg = {..._iconsByPkg, ...restored});
+      }
+      return;
+    }
     try {
       final prefs = await _prefsFuture;
       final raw = prefs.getString(_kLockedAppIconCache);
@@ -1167,7 +1260,40 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     }
   }
 
+  /// One-time move of the old base64 prefs cache into icon files.
+  Future<void> _migrateLockedAppIconPrefsToFiles(IconFileCache cache) async {
+    try {
+      final prefs = await _prefsFuture;
+      final raw = prefs.getString(_kLockedAppIconCache);
+      if (raw == null) return;
+      final icons = <String, Uint8List>{};
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          for (final entry in decoded.entries) {
+            final pkg = entry.key.toString().trim();
+            final bytes =
+                decodeIconPngBase64(entry.value?.toString().trim() ?? "");
+            if (pkg.isNotEmpty && bytes != null) icons[pkg] = bytes;
+          }
+        }
+      } catch (_) {}
+      await cache.write(icons);
+      await prefs.remove(_kLockedAppIconCache);
+    } catch (_) {}
+  }
+
   Future<void> _persistLockedAppIconCache(Set<String> lockedPackages) async {
+    final fileCache = await _iconFileCache();
+    if (fileCache != null) {
+      final icons = <String, Uint8List>{
+        for (final entry in _iconsByPkg.entries)
+          if (lockedPackages.contains(entry.key)) entry.key: entry.value,
+      };
+      await fileCache.write(icons);
+      await fileCache.retainOnly(lockedPackages);
+      return;
+    }
     try {
       final cache = <String, String>{
         for (final entry in _iconBase64ByPkg.entries)
@@ -1209,10 +1335,19 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
       _difficulty = savedDiff;
     }
 
+    final solvedUntil = prefs.getInt(_kSolvedUnlockUntilMs) ?? 0;
+    if (solvedUntil > DateTime.now().millisecondsSinceEpoch) {
+      _unlockAvailable = true;
+    } else if (solvedUntil != 0) {
+      unawaited(prefs.remove(_kSolvedUnlockUntilMs));
+    }
+
     final stats = await _statsRepository.load();
     _statSolved = stats.solved;
     _statBestRating = stats.bestRating;
     _statFirstTry = stats.firstTry;
+    _statSkipped = stats.skipped;
+    _puzzleResults = await _statsRepository.loadResults();
 
     if (mounted) setState(() {});
   }
@@ -1228,13 +1363,10 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
 
   Future<void> _saveLockEnabledPersist() => _lockState.saveLockEnabled();
 
-  Future<void> _saveStats() => _statsRepository.save(
-        StatsSnapshot(
-          solved: _statSolved,
-          bestRating: _statBestRating,
-          firstTry: _statFirstTry,
-        ),
-      );
+  Future<void> _saveStats() async {
+    await _statsRepository.save(_statsSnapshot);
+    await _statsRepository.saveResults(_puzzleResults);
+  }
 
   // =========================
   // Puzzle queue
@@ -1300,10 +1432,12 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
 
     setState(() {
       _loadingPuzzle = false;
-      _loadError =
-          "Could not load a puzzle. Check your connection and try again.";
+      _loadError = "Couldn't load a new puzzle. Check your internet "
+          "connection and try again. Need an app right now? Use emergency "
+          "unlock on Home.";
 
-      if (!hadPuzzleAlready) {
+      // Never leave an already-solved puzzle up as if it were a new one.
+      if (!hadPuzzleAlready || _solved) {
         _puzzle = null;
         _engine = null;
         _solved = false;
@@ -1345,11 +1479,13 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
 
   int _lockStateRevision = 0;
   bool _watcherStartFailed = false;
+  AppLockPermissionIssue? _blockingPausedIssue;
   Future<void> _nativeLockTail = Future<void>.value();
 
   Future<void> _startAppLockEnforcement() async {
     try {
       await _appLock.startEnforcement();
+      _setBlockingPausedIssue(null);
       if (mounted && _watcherStartFailed) {
         setState(() => _watcherStartFailed = false);
       }
@@ -1365,6 +1501,30 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     await _appLock.stopEnforcement();
     if (mounted && _watcherStartFailed) {
       setState(() => _watcherStartFailed = false);
+    }
+  }
+
+  void _setBlockingPausedIssue(AppLockPermissionIssue? issue) {
+    if (!mounted || _blockingPausedIssue == issue) return;
+    setState(() => _blockingPausedIssue = issue);
+  }
+
+  Future<void> _fixBlockingPausedIssue() async {
+    switch (_blockingPausedIssue) {
+      case AppLockPermissionIssue.usageAccessRequired:
+        await _appLock.openUsageAccessSettings();
+        break;
+      case AppLockPermissionIssue.overlayPermissionRequired:
+        await _appLock.openOverlaySettings();
+        break;
+      case AppLockPermissionIssue.screenTimeAuthorizationRequired:
+        await _appLock.requestInitialPermissionSetup();
+        _queueAppLockReconciliation();
+        break;
+      case AppLockPermissionIssue.none:
+      case AppLockPermissionIssue.unsupported:
+      case null:
+        break;
     }
   }
 
@@ -1386,11 +1546,19 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     if (!isCurrent()) return;
 
     final selectionSummary = await _refreshAppLockSelectionSummary();
+    if (!isCurrent()) return;
+    if (_appLock.usesNativeAppPicker && selectionSummary == null) {
+      // iOS couldn't read the Screen Time selection right now. That says
+      // nothing about whether apps are chosen, so leave the shields as they
+      // are instead of clearing them; the next check will try again.
+      return;
+    }
     final hasConfiguredLocks = selectionSummary?.hasSelection ??
         await _appLock.hasConfiguredLocks(_lockedPackages);
 
     if (!isCurrent()) return;
     if (!hasConfiguredLocks) {
+      _setBlockingPausedIssue(null);
       await _stopAppLockEnforcement();
       return;
     }
@@ -1408,6 +1576,10 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
       requiresOverlay: _lockEnabled,
     );
     if (!mounted || !isCurrent()) return;
+
+    _setBlockingPausedIssue(
+      _lockEnabled && !permissionStatus.isReady ? permissionStatus.issue : null,
+    );
 
     if (permissionStatus.issue == AppLockPermissionIssue.usageAccessRequired) {
       await showDialog<void>(
@@ -1556,6 +1728,16 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     _setBoardFen(_positionFen);
   }
 
+  /// After an unlock the user is leaving the puzzle, so don't use up a
+  /// puzzle now; load one when they next open the Puzzle tab.
+  void _loadPuzzleNowOrOnNextOpen(String reason) {
+    if (_tab == 1) {
+      _queuePuzzleRefresh(reason);
+    } else {
+      _prepareFreshPuzzleOnNextOpen();
+    }
+  }
+
   void _prepareFreshPuzzleOnNextOpen() {
     _needsFreshPuzzleOnNextOpen = true;
     if (_solved) {
@@ -1576,7 +1758,24 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     _queuePuzzleRefresh(_extraPuzzleMode ? "extra" : "freshopen");
   }
 
+  Future<void> _saveSolvedUnlockPending(bool pending) async {
+    try {
+      final prefs = await _prefsFuture;
+      if (pending) {
+        await prefs.setInt(
+          _kSolvedUnlockUntilMs,
+          DateTime.now().add(_solvedUnlockKeepFor).millisecondsSinceEpoch,
+        );
+      } else {
+        await prefs.remove(_kSolvedUnlockUntilMs);
+      }
+    } catch (_) {
+      // Best effort: losing this only means solving one more puzzle.
+    }
+  }
+
   void _resetSolvedUnlockFlow() {
+    if (_unlockAvailable) unawaited(_saveSolvedUnlockPending(false));
     _unlockAvailable = false;
     _extraPuzzleMode = false;
     _puzzleSolvedChoiceShown = false;
@@ -1646,7 +1845,14 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     }
 
     if (resetPuzzle) {
-      _queuePuzzleRefresh("relock");
+      // Keep an unsolved puzzle that's already up; only fetch when needed.
+      if (_puzzle == null || _solved) {
+        if (_tab == 1) {
+          _queuePuzzleRefresh("relock");
+        } else {
+          _prepareFreshPuzzleOnNextOpen();
+        }
+      }
     }
     if (mounted) setState(() {});
     return saved;
@@ -1742,7 +1948,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     _emergencyUnlock.completeUse();
 
     _resetSolvedUnlockFlow();
-    _queuePuzzleRefresh("unlock");
+    _loadPuzzleNowOrOnNextOpen("unlock");
     if (mounted) setState(() {});
     return saved;
   }
@@ -1770,7 +1976,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
       });
       if (revision != _lockStateRevision) return false;
       _resetSolvedUnlockFlow();
-      _queuePuzzleRefresh("unlock24h");
+      _loadPuzzleNowOrOnNextOpen("unlock24h");
       if (mounted) setState(() {});
       return true;
     } catch (_) {
@@ -1814,6 +2020,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
 
     if (isNewPuzzle) {
       _attemptsThisPuzzle = 0;
+      _hintUsedThisPuzzle = false;
       _puzzleSolvedChoiceShown = false;
       _puzzleSolvedDialogShowing = false;
       _needsFreshPuzzleOnNextOpen = false;
@@ -1919,6 +2126,21 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     }
 
     if (_fenKey4(pendingFen) != _fenKey4(test.fen)) {
+      // Any move that delivers checkmate solves the puzzle, even if it isn't
+      // the stored solution move.
+      final mated = checkmatingMoveResult(engine.fen, pendingFen);
+      if (mated != null) {
+        _engine = mated;
+        _progressIndex = puzzle.solutionUci.length;
+        _positionFen = mated.fen;
+        _pendingUserFen = null;
+        _setBoardFen(_positionFen);
+        _markPuzzleSolved(puzzle, recordStats: true);
+        _stopChecking();
+        setState(() {});
+        _handlePuzzleSolved();
+        return;
+      }
       _stopChecking();
       _attemptsThisPuzzle += 1;
       _snack("Wrong ❌");
@@ -1981,10 +2203,41 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     });
   }
 
-  void _recordSolved(int rating) {
-    _statSolved += 1;
-    _statBestRating = max(_statBestRating, rating);
-    if (_attemptsThisPuzzle == 0) _statFirstTry += 1;
+  void _recordSolved(ChessPuzzle puzzle) {
+    _recordPuzzleResult(
+      PuzzleResult(
+        puzzleId: puzzle.id,
+        rating: puzzle.rating,
+        firstTry: _attemptsThisPuzzle == 0 && !_hintUsedThisPuzzle,
+        hintUsed: _hintUsedThisPuzzle,
+        skipped: false,
+        at: DateTime.now(),
+      ),
+    );
+  }
+
+  void _recordSkipped(ChessPuzzle puzzle) {
+    _recordPuzzleResult(
+      PuzzleResult(
+        puzzleId: puzzle.id,
+        rating: puzzle.rating,
+        firstTry: false,
+        hintUsed: _hintUsedThisPuzzle,
+        skipped: true,
+        at: DateTime.now(),
+      ),
+    );
+  }
+
+  void _recordPuzzleResult(PuzzleResult result) {
+    final update =
+        StatsRepository.applyResult(_statsSnapshot, _puzzleResults, result);
+    if (!update.counted) return;
+    _statSolved = update.stats.solved;
+    _statBestRating = update.stats.bestRating;
+    _statFirstTry = update.stats.firstTry;
+    _statSkipped = update.stats.skipped;
+    _puzzleResults = update.history;
     unawaited(
       _saveStats().catchError((Object error, StackTrace stackTrace) {
         if (mounted) _snack("Couldn't save stats.");
@@ -1996,6 +2249,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     final wasSolved = _solved;
     _solved = true;
     _unlockAvailable = true;
+    unawaited(_saveSolvedUnlockPending(true));
     _resetPremiumPuzzleActionState(notify: false);
     if (!wasSolved) {
       if (_extraPuzzleMode) {
@@ -2020,7 +2274,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
       }
     }
     if (recordStats) {
-      _recordSolved(puzzle.rating);
+      _recordSolved(puzzle);
     }
   }
 
@@ -2519,12 +2773,15 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     final uci = puzzle.solutionUci[_progressIndex];
     if (uci.length < 4) return;
 
+    _hintUsedThisPuzzle = true;
     _blinkHintFromSquare(uci.substring(0, 2));
   }
 
   void _grantSkipReward() {
     AppAnalytics.skipRewardedAdCompleted();
     AppAnalytics.puzzleSkippedAfterAd();
+    final skipped = _puzzle;
+    if (skipped != null && !_solved) _recordSkipped(skipped);
     _snack("Skipped. New puzzle.");
     _queuePuzzleRefresh("skip");
   }
@@ -2569,7 +2826,10 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
   }
 
   Future<bool> _prepareRewardedAdForWatch() async {
-    final ad = _rewardedAd ?? await _loadRewardedAd(reason: "watch_button");
+    // The user asked for an ad now, so try one load immediately even if an
+    // earlier failure put background retries on hold.
+    final ad = _rewardedAd ??
+        await _loadRewardedAd(reason: "watch_button", ignoreRetryDelay: true);
     if (ad == null) {
       _debugRewarded(
         "rewarded watch unavailable; "
@@ -3385,9 +3645,6 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
 
   Future<void> _openDifficultyPicker() async {
     if (!_isPremium) {
-      if (_clampDifficultyForFreeUsers() && mounted) {
-        setState(() {});
-      }
       _openPremiumPaywall();
       return;
     }
@@ -3437,7 +3694,6 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     if (!mounted || selected == null) return;
     // The entitlement can expire while the difficulty sheet is open.
     if (!_isPremium) {
-      _clampDifficultyForFreeUsers();
       await _openPremiumPaywall();
       return;
     }
@@ -3689,6 +3945,8 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
               puzzle: _puzzle,
               loading: _loadingPuzzle,
               loadError: _loadError,
+              onRetry: () => _queuePuzzleRefresh(
+                  _extraPuzzleMode ? "extra" : "retry"),
               sideToMoveLabel: _sideToMoveLabel,
               solved: _solved,
               canUnlockApps: _canUnlockApps,
@@ -3738,7 +3996,18 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
       bottomNavigationBar: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (_watcherStartFailed)
+          if (blockingPausedMessage(_blockingPausedIssue) != null)
+            MaterialBanner(
+              key: const ValueKey('blockingPausedBanner'),
+              content: Text(blockingPausedMessage(_blockingPausedIssue)!),
+              actions: [
+                TextButton(
+                  onPressed: _fixBlockingPausedIssue,
+                  child: const Text('Fix'),
+                ),
+              ],
+            )
+          else if (_watcherStartFailed)
             MaterialBanner(
               content: const Text(
                 'App locking is not running. Keep ChessUnlock open and tap Retry.',

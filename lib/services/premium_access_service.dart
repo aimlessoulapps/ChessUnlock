@@ -48,6 +48,13 @@ class PremiumAccessService extends ChangeNotifier {
   Timer? _expiryTimer;
   Timer? _refreshTimer;
   DateTime? _validUntil;
+
+  /// When the access deadline passes (paid expiry or the 3-day offline cache
+  /// limit), access is kept while RevenueCat is asked again. It ends early
+  /// only if RevenueCat answers that the user isn't Premium; if RevenueCat
+  /// can't be reached at all, it ends after this long.
+  static const deadlineRecheckGrace = Duration(hours: 24);
+  DateTime? _graceUntil;
   Package? monthlyPackage;
   String? storeMessage;
   String? _managementURL;
@@ -84,16 +91,26 @@ class PremiumAccessService extends ChangeNotifier {
     return false;
   }
 
-  bool get hasSubscriptionPremium =>
-      _isPremium &&
-      (_validUntil == null || DateTime.now().isBefore(_validUntil!));
+  bool get hasSubscriptionPremium {
+    if (!_isPremium) return false;
+    final deadline = _accessDeadline;
+    return deadline == null || DateTime.now().isBefore(deadline);
+  }
+
+  DateTime? get _accessDeadline {
+    final validUntil = _validUntil;
+    final grace = _graceUntil;
+    if (validUntil == null) return grace;
+    if (grace == null) return validUntil;
+    return grace.isAfter(validUntil) ? grace : validUntil;
+  }
   bool get isPremium => hasLocalOverride || hasSubscriptionPremium;
   // The native Android watcher also needs a persistent validity deadline.
   // Local access has no expiry; disabling it re-syncs the subscription deadline.
   int get premiumValidUntilMs => hasLocalOverride
       ? 253402300799000
       : hasSubscriptionPremium
-          ? _validUntil!.millisecondsSinceEpoch
+          ? (_accessDeadline?.millisecondsSinceEpoch ?? 0)
           : 0;
   String? get monthlyPrice => monthlyPackage?.storeProduct.priceString;
 
@@ -208,6 +225,8 @@ class PremiumAccessService extends ChangeNotifier {
       _applyCustomerInfo(await _client.customerInfo());
     } catch (_) {
       // Retain only previously verified, unexpired access on transport failures.
+      // During a deadline recheck the grace window keeps access until
+      // RevenueCat answers or the grace ends.
       if (!isPremium) _setPremium(false);
     }
   }
@@ -239,16 +258,47 @@ class PremiumAccessService extends ChangeNotifier {
         : cacheLimit;
     _expiryTimer?.cancel();
     if (!DateTime.now().isBefore(_validUntil!)) {
-      _setPremium(false);
+      // Active entitlement, but this information is too old to trust (the
+      // device has been offline past the cache limit or the paid expiry).
+      // That isn't a confirmed "not Premium", so a Premium user keeps access
+      // while we keep asking RevenueCat.
+      if (_isPremium) {
+        _startDeadlineRecheck();
+      } else {
+        _setPremium(false);
+      }
       return;
     }
-    _expiryTimer = Timer(_validUntil!.difference(DateTime.now()), () {
-      _setPremium(false);
-      unawaited(refreshPremiumStatus());
-    });
+    _graceUntil = null;
+    _expiryTimer = Timer(
+      _validUntil!.difference(DateTime.now()),
+      _startDeadlineRecheck,
+    );
     // willRenew is deliberately ignored: cancellation retains paid access.
     _setPremium(true);
     if (previousValidUntil != _validUntil && !_disposed) notifyListeners();
+  }
+
+  /// Called when the access deadline passes. Keeps Premium for a grace
+  /// window and asks RevenueCat; only its answer (or the end of the grace
+  /// window with no answer) removes Premium.
+  void _startDeadlineRecheck() {
+    if (_disposed || !_isPremium) return;
+    if (_graceUntil == null || !DateTime.now().isBefore(_graceUntil!)) {
+      if (_graceUntil != null) {
+        // Grace already used up without any confirmation.
+        _setPremium(false);
+        return;
+      }
+      _graceUntil = DateTime.now().add(deadlineRecheckGrace);
+      if (!_disposed) notifyListeners();
+    }
+    _expiryTimer?.cancel();
+    _expiryTimer = Timer(_graceUntil!.difference(DateTime.now()), () {
+      if (_disposed) return;
+      _setPremium(false);
+    });
+    unawaited(refreshPremiumStatus());
   }
 
   void _setPremium(bool value) {
@@ -256,6 +306,7 @@ class PremiumAccessService extends ChangeNotifier {
     _isPremium = value;
     if (!value) {
       _validUntil = null;
+      _graceUntil = null;
       _expiryTimer?.cancel();
     }
     if (changed && !_disposed) notifyListeners();

@@ -4,7 +4,8 @@ publish_to: "none"
 version: 1.0.14+16
 
 environment:
-  sdk: ">=3.0.0 <4.0.0"
+  sdk: ">=3.10.0 <4.0.0"
+  flutter: ">=3.38.1"
 
 dependencies:
   flutter:
@@ -16,10 +17,12 @@ dependencies:
   cupertino_icons: ^1.0.6
   http: ^1.2.2
   shared_preferences: ^2.2.3
+  # Direct use only to read the IAB TCF consent string (see analytics_consent.dart).
+  shared_preferences_android: ^2.4.20
   chess: ^0.8.1
   advanced_chess_board:
     path: packages/advanced_chess_board
-  google_mobile_ads: ^8.0.0
+  google_mobile_ads: ^9.3.0
   firebase_crashlytics: ^5.2.2
   purchases_flutter: ^10.4.0
 

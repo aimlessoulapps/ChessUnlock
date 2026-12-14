@@ -9,8 +9,11 @@ class AppCrashlytics {
   static void initializeErrorHandling() {
     final previousFlutterOnError = FlutterError.onError;
 
+    // These handlers see errors the app survives (a widget failing to build,
+    // an unhandled async error). Report them as non-fatal so the crash-free
+    // numbers stay honest; real crashes are still reported by the native SDK.
     FlutterError.onError = (details) {
-      recordFlutterFatalError(details);
+      recordFlutterError(details);
       if (previousFlutterOnError != null) {
         previousFlutterOnError(details);
       } else {
@@ -19,7 +22,7 @@ class AppCrashlytics {
     };
 
     PlatformDispatcher.instance.onError = (error, stack) {
-      recordFatalError(error, stack);
+      recordNonFatalError(error, stack);
       return kReleaseMode;
     };
   }
@@ -59,6 +62,14 @@ class AppCrashlytics {
     unawaited(_recordErrorSafely(error, stack, fatal: true));
   }
 
+  static void recordNonFatalError(Object error, StackTrace stack) {
+    unawaited(_recordErrorSafely(error, stack, fatal: false));
+  }
+
+  static void recordFlutterError(FlutterErrorDetails details) {
+    unawaited(_recordFlutterErrorSafely(details));
+  }
+
   static Future<void> _logSafely(String message) async {
     try {
       await _crashlytics.log(message);
@@ -72,6 +83,16 @@ class AppCrashlytics {
   ) async {
     try {
       await _crashlytics.recordFlutterFatalError(details);
+    } catch (_) {
+      // Crash reporting must never affect app behavior.
+    }
+  }
+
+  static Future<void> _recordFlutterErrorSafely(
+    FlutterErrorDetails details,
+  ) async {
+    try {
+      await _crashlytics.recordFlutterError(details);
     } catch (_) {
       // Crash reporting must never affect app behavior.
     }

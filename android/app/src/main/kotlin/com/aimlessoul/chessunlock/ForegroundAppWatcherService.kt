@@ -1,11 +1,16 @@
 package com.aimlessoul.chessunlock
 
 import android.app.*
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -21,6 +26,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import java.lang.ref.WeakReference
@@ -37,6 +43,7 @@ class ForegroundAppWatcherService : Service() {
         private const val FOREGROUND_POLL_ACTIVE_MS = 800L
         private const val OVERLAY_CONFIRM_DELAY_MS = 100L
         private const val SELF_OPEN_SUPPRESS_MS = 1800L
+        private const val SEND_HOME_MIN_GAP_MS = 1500L
 
         // A successful request is not proof of successful foreground promotion.
         fun start(ctx: Context, result: ResultReceiver? = null): Boolean {
@@ -92,9 +99,44 @@ class ForegroundAppWatcherService : Service() {
     private var pendingBlockedSinceMs: Long = 0L
     private var suppressOverlayUntilMs: Long = 0L
 
+    // Fix 11: the blocked app is sent to the home screen so its audio/video
+    // pauses; the overlay then stays up on the home screen until the user acts.
+    private var overlayHeldOnHome = false
+    private var lastSendHomeMs = 0L
+    private var homePackage: String? = null
+    // Typed Any? so API 24-25 never loads AudioFocusRequest.
+    private var audioFocusRequest: Any? = null
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { }
+
+    // Fix 17: no Usage Stats polling while the screen is off. The service
+    // keeps running; polling restarts as soon as the screen comes back.
+    private var screenOff = false
+    private var screenReceiverRegistered = false
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    screenOff = true
+                    clearPendingBlockedPackage()
+                    handler.removeCallbacks(tick)
+                }
+                // SCREEN_ON covers phones with no lock screen; USER_PRESENT
+                // fires right after unlocking, so a blocked app opened then
+                // is checked at once.
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                    screenOff = false
+                    if (running) {
+                        handler.removeCallbacks(tick)
+                        handler.post(tick)
+                    }
+                }
+            }
+        }
+    }
+
     private val tick = object : Runnable {
         override fun run() {
-            if (!running) return
+            if (!running || screenOff) return
 
             try {
                 val locked = PrefBridge.getLockedPackages(this@ForegroundAppWatcherService)
@@ -121,6 +163,14 @@ class ForegroundAppWatcherService : Service() {
                         locked.contains(current) &&
                         !PrefBridge.isEmergencyUnlocked(this@ForegroundAppWatcherService, current)
 
+                if (overlayShown && overlayHeldOnHome && enforceNow &&
+                    (current == null || current == homePackageName())
+                ) {
+                    clearPendingBlockedPackage()
+                    scheduleNext(450)
+                    return
+                }
+
                 if (!shouldBlock || now < suppressOverlayUntilMs) {
                     clearPendingBlockedPackage()
                     hideOverlay()
@@ -131,6 +181,8 @@ class ForegroundAppWatcherService : Service() {
                 val blockedPkg = current!!
                 if (overlayShown) {
                     showOverlay(blockedPkg)
+                    // The user came back to the blocked app under the overlay.
+                    sendBlockedAppHome(blockedPkg)
                     scheduleNext(450)
                     return
                 }
@@ -192,7 +244,28 @@ class ForegroundAppWatcherService : Service() {
         running = true
         activeService = WeakReference(this)
         WatcherRecovery.clear(this)
+        registerScreenReceiver()
         handler.post(tick)
+    }
+
+    private fun registerScreenReceiver() {
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+            screenOff = !pm.isInteractive
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            }
+            ContextCompat.registerReceiver(
+                this, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            screenReceiverRegistered = true
+        } catch (error: Throwable) {
+            // Without the receiver, keep polling as before.
+            screenOff = false
+            Log.w("ChessUnlockWatcher", "Screen state receiver unavailable", error)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -221,6 +294,13 @@ class ForegroundAppWatcherService : Service() {
 
     private fun stopMonitoring() {
         running = false
+        if (screenReceiverRegistered) {
+            screenReceiverRegistered = false
+            try {
+                unregisterReceiver(screenReceiver)
+            } catch (_: Throwable) {
+            }
+        }
         if (activeService.get() === this) activeService.clear()
         hideOverlay()
         handler.removeCallbacksAndMessages(null)
@@ -448,6 +528,8 @@ class ForegroundAppWatcherService : Service() {
         }
         overlayShown = true
         updateEmergencyButtonState()
+        pauseBlockedAppMedia()
+        sendBlockedAppHome(blockedPkg)
         CrashlyticsLogger.overlayShown()
         AnalyticsLogger.overlayShown(this)
     }
@@ -514,6 +596,75 @@ class ForegroundAppWatcherService : Service() {
             overlayEmergencyButton = null
             overlayBlockedPkg = null
             overlayShown = false
+            overlayHeldOnHome = false
+            releaseAudioFocus()
+        }
+    }
+
+    private fun homePackageName(): String? {
+        homePackage?.let { return it }
+        val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val resolved = try {
+            packageManager.resolveActivity(home, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+                ?.activityInfo?.packageName
+        } catch (_: Throwable) {
+            null
+        }
+        // "android" is the chooser shown when no default launcher is set.
+        if (resolved != null && resolved != "android") homePackage = resolved
+        return homePackage
+    }
+
+    private fun sendBlockedAppHome(blockedPkg: String) {
+        // Only ever for a blocked app, never ChessUnlock or the launcher itself.
+        if (blockedPkg == packageName || blockedPkg == homePackageName()) return
+        val now = System.currentTimeMillis()
+        // Rate limit so a slow foreground report can't cause a loop.
+        if (now - lastSendHomeMs < SEND_HOME_MIN_GAP_MS) return
+        lastSendHomeMs = now
+        try {
+            val home = Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_HOME)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(home)
+            overlayHeldOnHome = true
+        } catch (error: Throwable) {
+            Log.w("ChessUnlockWatcher", "Couldn't send blocked app home", error)
+        }
+    }
+
+    // Picture-in-picture video keeps playing on the home screen, so also ask
+    // for short-term audio focus; well-behaved players pause until it's released.
+    private fun pauseBlockedAppMedia() {
+        if (audioFocusRequest != null) return
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                    .setOnAudioFocusChangeListener(audioFocusListener, handler)
+                    .build()
+                am.requestAudioFocus(request)
+                audioFocusRequest = request
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun releaseAudioFocus() {
+        val request = audioFocusRequest ?: return
+        audioFocusRequest = null
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                am.abandonAudioFocusRequest(request as AudioFocusRequest)
+            }
+        } catch (_: Throwable) {
         }
     }
 
@@ -522,6 +673,16 @@ class ForegroundAppWatcherService : Service() {
             PrefBridge.EmergencyUnlockResult.UNLOCKED -> {
                 Toast.makeText(this, "Emergency unlock started for 1 minute.", Toast.LENGTH_SHORT).show()
                 clearPendingBlockedPackage()
+                if (overlayHeldOnHome) {
+                    // The app was sent home when blocked; bring it back.
+                    try {
+                        packageManager.getLaunchIntentForPackage(blockedPkg)?.let {
+                            it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            startActivity(it)
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
                 hideOverlay()
                 handler.postDelayed(tick, 300)
             }
