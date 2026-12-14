@@ -620,15 +620,10 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
 
   bool _premiumStatusReady = false;
   bool get _isPremium => _premiumAccess.isPremium;
+  // Free users play at the default difficulty, but the saved choice is never
+  // overwritten, so it comes back as soon as Premium is active again.
   String get _effectiveDifficulty =>
       _isPremium ? _difficulty : _defaultDifficulty;
-
-  bool _clampDifficultyForFreeUsers() {
-    if (_isPremium || _difficulty == _defaultDifficulty) return false;
-    _difficulty = _defaultDifficulty;
-    unawaited(_saveDifficulty());
-    return true;
-  }
 
   Future<void> _refreshPremiumAndEmergencyState() async {
     await _premiumAccess.refreshPremiumStatus();
@@ -636,7 +631,6 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     _premiumStatusReady = true;
     _practiceInterstitial.sync();
     await _premiumAccess.loadUnlockMinutes();
-    _clampDifficultyForFreeUsers();
     await _emergencyUnlock.refreshUsage();
     if (mounted) setState(() {});
   }
@@ -659,7 +653,6 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     _lastPremiumState = _isPremium;
     unawaited(_premiumAccess.loadUnlockMinutes());
     _resetPremiumPuzzleActionState(notify: false);
-    _clampDifficultyForFreeUsers();
     if (_isPremium) {
       _disposeRewardedAd();
     } else {
@@ -3445,9 +3438,6 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
 
   Future<void> _openDifficultyPicker() async {
     if (!_isPremium) {
-      if (_clampDifficultyForFreeUsers() && mounted) {
-        setState(() {});
-      }
       _openPremiumPaywall();
       return;
     }
@@ -3497,7 +3487,6 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     if (!mounted || selected == null) return;
     // The entitlement can expire while the difficulty sheet is open.
     if (!_isPremium) {
-      _clampDifficultyForFreeUsers();
       await _openPremiumPaywall();
       return;
     }

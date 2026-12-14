@@ -207,6 +207,49 @@ void main() {
     expect(service.isPremium, isFalse);
   });
 
+  test('paid deadline keeps Premium until RevenueCat confirms the downgrade',
+      () async {
+    client.info = customer(
+        premium: true,
+        expiry: DateTime.now().add(const Duration(milliseconds: 80)));
+    await service.refreshPremiumStatus();
+    expect(service.isPremium, isTrue);
+    // At the deadline RevenueCat can't be reached: Premium stays.
+    client.refreshError = Exception('offline');
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(service.isPremium, isTrue);
+    expect(service.premiumValidUntilMs,
+        greaterThan(DateTime.now().millisecondsSinceEpoch));
+    // RevenueCat answers that the renewal went through: Premium continues.
+    client.refreshError = null;
+    client.info = customer(premium: true);
+    await service.refreshPremiumStatus();
+    expect(service.isPremium, isTrue);
+  });
+
+  test('paid deadline downgrades once RevenueCat says not Premium', () async {
+    client.info = customer(
+        premium: true,
+        expiry: DateTime.now().add(const Duration(milliseconds: 80)));
+    await service.refreshPremiumStatus();
+    client.info = customer();
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    await service.refreshPremiumStatus();
+    expect(service.isPremium, isFalse);
+  });
+
+  test('info older than the offline limit keeps a Premium user Premium',
+      () async {
+    client.info = customer(premium: true);
+    await service.refreshPremiumStatus();
+    client.emit(customer(
+        premium: true,
+        requestedAt: DateTime.now().subtract(const Duration(days: 4))));
+    expect(service.isPremium, isTrue);
+    client.emit(customer());
+    expect(service.isPremium, isFalse);
+  });
+
   test('offline startup only grants access from valid SDK CustomerInfo',
       () async {
     client.refreshError = Exception('offline');
