@@ -423,6 +423,9 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
   int _statSolved = 0;
   int _statBestRating = 0;
   int _statFirstTry = 0;
+  int _statSkipped = 0;
+  List<PuzzleResult> _puzzleResults = <PuzzleResult>[];
+  bool _hintUsedThisPuzzle = false;
 
   // attempts per puzzle
   int _attemptsThisPuzzle = 0;
@@ -914,10 +917,14 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     return parts.length >= 2 && parts[1] == "b";
   }
 
-  double get _accuracyPct {
-    if (_statSolved <= 0) return 0;
-    return (_statFirstTry / _statSolved) * 100.0;
-  }
+  double get _accuracyPct => _statsSnapshot.accuracyPct;
+
+  StatsSnapshot get _statsSnapshot => StatsSnapshot(
+        solved: _statSolved,
+        bestRating: _statBestRating,
+        firstTry: _statFirstTry,
+        skipped: _statSkipped,
+      );
 
   // compare only first 4 fields of FEN (stable across libs)
   String _fenKey4(String fen) {
@@ -1214,6 +1221,8 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     _statSolved = stats.solved;
     _statBestRating = stats.bestRating;
     _statFirstTry = stats.firstTry;
+    _statSkipped = stats.skipped;
+    _puzzleResults = await _statsRepository.loadResults();
 
     if (mounted) setState(() {});
   }
@@ -1229,13 +1238,10 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
 
   Future<void> _saveLockEnabledPersist() => _lockState.saveLockEnabled();
 
-  Future<void> _saveStats() => _statsRepository.save(
-        StatsSnapshot(
-          solved: _statSolved,
-          bestRating: _statBestRating,
-          firstTry: _statFirstTry,
-        ),
-      );
+  Future<void> _saveStats() async {
+    await _statsRepository.save(_statsSnapshot);
+    await _statsRepository.saveResults(_puzzleResults);
+  }
 
   // =========================
   // Puzzle queue
@@ -1815,6 +1821,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
 
     if (isNewPuzzle) {
       _attemptsThisPuzzle = 0;
+      _hintUsedThisPuzzle = false;
       _puzzleSolvedChoiceShown = false;
       _puzzleSolvedDialogShowing = false;
       _needsFreshPuzzleOnNextOpen = false;
@@ -1997,10 +2004,41 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     });
   }
 
-  void _recordSolved(int rating) {
-    _statSolved += 1;
-    _statBestRating = max(_statBestRating, rating);
-    if (_attemptsThisPuzzle == 0) _statFirstTry += 1;
+  void _recordSolved(ChessPuzzle puzzle) {
+    _recordPuzzleResult(
+      PuzzleResult(
+        puzzleId: puzzle.id,
+        rating: puzzle.rating,
+        firstTry: _attemptsThisPuzzle == 0 && !_hintUsedThisPuzzle,
+        hintUsed: _hintUsedThisPuzzle,
+        skipped: false,
+        at: DateTime.now(),
+      ),
+    );
+  }
+
+  void _recordSkipped(ChessPuzzle puzzle) {
+    _recordPuzzleResult(
+      PuzzleResult(
+        puzzleId: puzzle.id,
+        rating: puzzle.rating,
+        firstTry: false,
+        hintUsed: _hintUsedThisPuzzle,
+        skipped: true,
+        at: DateTime.now(),
+      ),
+    );
+  }
+
+  void _recordPuzzleResult(PuzzleResult result) {
+    final update =
+        StatsRepository.applyResult(_statsSnapshot, _puzzleResults, result);
+    if (!update.counted) return;
+    _statSolved = update.stats.solved;
+    _statBestRating = update.stats.bestRating;
+    _statFirstTry = update.stats.firstTry;
+    _statSkipped = update.stats.skipped;
+    _puzzleResults = update.history;
     unawaited(
       _saveStats().catchError((Object error, StackTrace stackTrace) {
         if (mounted) _snack("Couldn't save stats.");
@@ -2036,7 +2074,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
       }
     }
     if (recordStats) {
-      _recordSolved(puzzle.rating);
+      _recordSolved(puzzle);
     }
   }
 
@@ -2535,12 +2573,15 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     final uci = puzzle.solutionUci[_progressIndex];
     if (uci.length < 4) return;
 
+    _hintUsedThisPuzzle = true;
     _blinkHintFromSquare(uci.substring(0, 2));
   }
 
   void _grantSkipReward() {
     AppAnalytics.skipRewardedAdCompleted();
     AppAnalytics.puzzleSkippedAfterAd();
+    final skipped = _puzzle;
+    if (skipped != null && !_solved) _recordSkipped(skipped);
     _snack("Skipped. New puzzle.");
     _queuePuzzleRefresh("skip");
   }
