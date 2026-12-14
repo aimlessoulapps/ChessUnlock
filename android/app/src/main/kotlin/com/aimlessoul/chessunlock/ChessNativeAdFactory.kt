@@ -10,9 +10,9 @@ import android.widget.TextView
 import com.google.android.gms.ads.nativead.MediaView
 import com.google.android.gms.ads.nativead.NativeAd
 import com.google.android.gms.ads.nativead.NativeAdView
-import io.flutter.plugins.googlemobileads.GoogleMobileAdsPlugin
+import io.flutter.plugins.googlemobileads.NativeAdFactory
 
-class ChessNativeAdFactory(private val context: Context) : GoogleMobileAdsPlugin.NativeAdFactory {
+class ChessNativeAdFactory(private val context: Context) : NativeAdFactory {
     override fun createNativeAd(ad: NativeAd, customOptions: MutableMap<String, Any>?): NativeAdView {
         val medium = customOptions?.get("medium") == true
         val dark = customOptions?.get("dark") == true
