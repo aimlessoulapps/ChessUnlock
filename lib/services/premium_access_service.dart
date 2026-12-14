@@ -31,6 +31,12 @@ class PremiumAccessService extends ChangeNotifier {
 
   final RevenueCatClient _client;
   static const entitlementIdentifier = 'premium';
+
+  /// Lite: Premium features, but ads stay. It appears only once RevenueCat
+  /// has a "lite" entitlement and a "lite" offering with a monthly package,
+  /// so no app update is needed to switch it on.
+  static const liteEntitlementIdentifier = 'lite';
+  static const liteOfferingIdentifier = 'lite';
   static const offeringIdentifier =
       String.fromEnvironment('REVENUECAT_OFFERING_ID');
   bool _isPremium = false;
@@ -56,6 +62,11 @@ class PremiumAccessService extends ChangeNotifier {
   static const deadlineRecheckGrace = Duration(hours: 24);
   DateTime? _graceUntil;
   Package? monthlyPackage;
+  Package? litePackage;
+
+  /// True while the paid access comes from Lite alone (no Premium).
+  bool _liteOnly = false;
+  String? _activeProductId;
   String? storeMessage;
   String? _managementURL;
 
@@ -104,7 +115,18 @@ class PremiumAccessService extends ChangeNotifier {
     if (grace == null) return validUntil;
     return grace.isAfter(validUntil) ? grace : validUntil;
   }
+  /// Premium features (Premium or Lite).
   bool get isPremium => hasLocalOverride || hasSubscriptionPremium;
+
+  /// Lite is active: Premium features, ads stay.
+  bool get hasLite => !hasLocalOverride && hasSubscriptionPremium && _liteOnly;
+
+  /// No ads: Premium (or the reviewer code), not Lite.
+  bool get isAdFree => isPremium && !hasLite;
+
+  /// Lite can be bought: RevenueCat offers it and the user has nothing paid.
+  bool get liteForSale => litePackage != null && !isPremium;
+  String? get litePrice => litePackage?.storeProduct.priceString;
   // The native Android watcher also needs a persistent validity deadline.
   // Local access has no expiry; disabling it re-syncs the subscription deadline.
   int get premiumValidUntilMs => hasLocalOverride
@@ -234,19 +256,29 @@ class PremiumAccessService extends ChangeNotifier {
   void _applyCustomerInfo(CustomerInfo info) {
     if (_disposed) return;
     _managementURL = info.managementURL;
-    final entitlement = info.entitlements.active[entitlementIdentifier];
+    final premium = info.entitlements.active[entitlementIdentifier];
+    final lite = info.entitlements.active[liteEntitlementIdentifier];
     if (info.entitlements.verification == VerificationResult.failed ||
-        entitlement?.verification == VerificationResult.failed) {
+        premium?.verification == VerificationResult.failed ||
+        lite?.verification == VerificationResult.failed) {
       // A failed signature never grants access, including through a listener.
       _setPremium(false);
       return;
     }
-    if (entitlement == null ||
-        !entitlement.isActive ||
-        entitlement.store == Store.testStore) {
+    bool usable(EntitlementInfo? e) =>
+        e != null && e.isActive && e.store != Store.testStore;
+    // Premium wins when both are active (for example mid-upgrade).
+    final entitlement =
+        usable(premium) ? premium : (usable(lite) ? lite : null);
+    if (entitlement == null) {
       _setPremium(false);
       return;
     }
+    final liteOnly = !identical(entitlement, premium);
+    final tierChanged = liteOnly != _liteOnly;
+    _liteOnly = liteOnly;
+    _activeProductId = entitlement.productIdentifier;
+    if (tierChanged && _isPremium && !_disposed) notifyListeners();
     final requestDate = DateTime.tryParse(info.requestDate);
     final expiration = DateTime.tryParse(entitlement.expirationDate ?? '');
     // Bound fallback access to the SDK's offline grace window and the paid expiry.
@@ -305,6 +337,8 @@ class PremiumAccessService extends ChangeNotifier {
     final changed = _isPremium != value;
     _isPremium = value;
     if (!value) {
+      _liteOnly = false;
+      _activeProductId = null;
       _validUntil = null;
       _graceUntil = null;
       _expiryTimer?.cancel();
@@ -326,8 +360,13 @@ class PremiumAccessService extends ChangeNotifier {
       storeMessage = monthlyPackage == null
           ? 'Monthly subscription is unavailable. Please try again later.'
           : null;
+      // Lite stays hidden unless RevenueCat has its offering.
+      final lite = offerings.all[liteOfferingIdentifier]?.monthly;
+      litePackage =
+          lite?.storeProduct.subscriptionPeriod == 'P1M' ? lite : null;
     } catch (_) {
       monthlyPackage = null;
+      litePackage = null;
       storeMessage =
           'Could not load the subscription. Check your connection and retry.';
     }
@@ -335,26 +374,41 @@ class PremiumAccessService extends ChangeNotifier {
   }
 
   Future<String> subscribe() => _transact(restore: false);
+  Future<String> subscribeLite() => _transact(restore: false, lite: true);
   Future<String> restorePurchases() => _transact(restore: true);
 
-  Future<String> _transact({required bool restore}) async {
+  Future<String> _transact({required bool restore, bool lite = false}) async {
     if (busy) return 'A purchase operation is already in progress.';
     busy = true;
     if (!_disposed) notifyListeners();
     try {
       await initialize();
       if (!_configured) return storeMessage ?? 'Subscriptions are unavailable.';
-      if (!restore && monthlyPackage == null) await loadOffering();
-      if (!restore && monthlyPackage == null) {
-        return storeMessage ?? 'Monthly subscription is unavailable.';
+      if (!restore && (lite ? litePackage : monthlyPackage) == null) {
+        await loadOffering();
+      }
+      final package = lite ? litePackage : monthlyPackage;
+      if (!restore && package == null) {
+        return lite
+            ? 'Lite is unavailable. Please try again later.'
+            : storeMessage ?? 'Monthly subscription is unavailable.';
+      }
+      if (!restore && lite && isPremium) {
+        return 'You already have Premium features.';
       }
       final info = restore
           ? await _client.restore()
-          : await _client.purchase(monthlyPackage!);
+          : await _client.purchase(
+              package!,
+              // Upgrading from Lite replaces the Lite plan.
+              replacingProductId: !lite && hasLite ? _activeProductId : null,
+            );
       _applyCustomerInfo(info);
       // Purchase/restore CustomerInfo is authoritative; the SDK also updates its cache.
-      return hasSubscriptionPremium
-          ? (restore ? 'Premium purchases restored.' : 'Premium is now active.')
+      final name = hasLite ? 'Lite' : 'Premium';
+      final wanted = lite ? hasSubscriptionPremium : isAdFree;
+      return (restore ? hasSubscriptionPremium : wanted)
+          ? (restore ? '$name purchases restored.' : '$name is now active.')
           : (restore
               ? 'No active Premium subscription was found.'
               : 'Purchase received. Premium will activate when the store confirms payment.');

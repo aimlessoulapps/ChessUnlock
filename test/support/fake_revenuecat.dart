@@ -3,6 +3,7 @@ import 'package:purchases_flutter/purchases_flutter.dart';
 
 CustomerInfo customer(
     {bool premium = false,
+    bool lite = false,
     bool willRenew = true,
     DateTime? expiry,
     DateTime? requestedAt,
@@ -17,10 +18,21 @@ CustomerInfo customer(
       expirationDate: (expiry ?? DateTime.now().add(const Duration(days: 30)))
           .toUtc()
           .toIso8601String());
+  final liteEntitlement = EntitlementInfo(
+      'lite', lite, willRenew, now, now, 'fixture.lite:monthly', true,
+      store: store,
+      verification: verification,
+      expirationDate: (expiry ?? DateTime.now().add(const Duration(days: 30)))
+          .toUtc()
+          .toIso8601String());
   return CustomerInfo(
-      EntitlementInfos(
-          {'premium': entitlement}, {if (premium) 'premium': entitlement},
-          verification: verification),
+      EntitlementInfos({
+        'premium': entitlement,
+        'lite': liteEntitlement
+      }, {
+        if (premium) 'premium': entitlement,
+        if (lite) 'lite': liteEntitlement
+      }, verification: verification),
       const {},
       const [],
       const [],
@@ -40,7 +52,17 @@ const monthly = Package(
         subscriptionPeriod: 'P1M'),
     PresentedOfferingContext('fixture', null, null));
 
+const liteMonthly = Package(
+    'fixture-lite',
+    PackageType.monthly,
+    StoreProduct(
+        'fixture.lite', 'Lite', 'Lite', 2.49, 'LOCAL 2.49', 'USD',
+        subscriptionPeriod: 'P1M'),
+    PresentedOfferingContext('lite', null, null));
+
 class FakeRevenueCatClient implements RevenueCatClient {
+  bool liteOffered = false;
+  String? replacedProductId;
   CustomerInfo info = customer();
   CustomerInfo? purchaseInfo;
   CustomerInfo? restoreInfo;
@@ -71,14 +93,20 @@ class FakeRevenueCatClient implements RevenueCatClient {
     if (offeringError != null) throw offeringError!;
     const offering =
         Offering('fixture', 'Fixture', {}, [monthly], monthly: monthly);
-    return Offerings(available ? {'fixture': offering} : {},
-        current: available ? offering : null);
+    const liteOffering = Offering('lite', 'Lite', {}, [liteMonthly],
+        monthly: liteMonthly);
+    return Offerings({
+      if (available) 'fixture': offering,
+      if (liteOffered) 'lite': liteOffering,
+    }, current: available ? offering : null);
   }
 
   @override
-  Future<CustomerInfo> purchase(Package package) async {
+  Future<CustomerInfo> purchase(Package package,
+      {String? replacingProductId}) async {
     purchases++;
     purchasedPackage = package;
+    replacedProductId = replacingProductId;
     if (purchaseError != null) throw purchaseError!;
     return info = purchaseInfo ?? customer(premium: true);
   }

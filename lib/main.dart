@@ -527,7 +527,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
         allowed: () =>
             mounted &&
             _premiumStatusReady &&
-            !_isPremium &&
+            !_adFree &&
             AdConsentService.instance.canRequestAds);
     AdConsentService.instance.addListener(_onAdConsentChanged);
     _premiumAccess.addListener(_onPremiumStateChanged);
@@ -539,7 +539,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     _init();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      if (_premiumStatusReady && !_isPremium) _preloadRewardedAd();
+      if (_premiumStatusReady && !_adFree) _preloadRewardedAd();
       _scheduleLaunchableAppsPrefetch(reason: "startup");
     });
 
@@ -647,6 +647,8 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
 
   bool _premiumStatusReady = false;
   bool get _isPremium => _premiumAccess.isPremium;
+  // Lite has Premium features but keeps ads, so ad checks use this.
+  bool get _adFree => _premiumAccess.isAdFree;
   // Everyone plays at their automatic level. A level picked by hand counts
   // only while Premium is active, and is kept for when Premium comes back.
   String get _effectiveDifficulty =>
@@ -663,13 +665,14 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
   }
 
   bool _lastPremiumState = false;
+  bool _lastAdFreeState = false;
   int _lastPremiumValidUntilMs = 0;
 
   void _onPremiumStateChanged() {
     if (!mounted) return;
     _practiceInterstitial.sync();
     final validUntil = _premiumAccess.premiumValidUntilMs;
-    if (_lastPremiumState == _isPremium) {
+    if (_lastPremiumState == _isPremium && _lastAdFreeState == _adFree) {
       if (_lastPremiumValidUntilMs != validUntil) {
         _lastPremiumValidUntilMs = validUntil;
         _queueAppLockReconciliation();
@@ -678,9 +681,10 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     }
     _lastPremiumValidUntilMs = validUntil;
     _lastPremiumState = _isPremium;
+    _lastAdFreeState = _adFree;
     unawaited(_premiumAccess.loadUnlockMinutes());
     _resetPremiumPuzzleActionState(notify: false);
-    if (_isPremium) {
+    if (_adFree) {
       _disposeRewardedAd();
     } else {
       _preloadRewardedAd();
@@ -694,7 +698,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     _practiceInterstitial.sync();
     if (AdConsentService.instance.canRequestAds &&
         _premiumStatusReady &&
-        !_isPremium) {
+        !_adFree) {
       _preloadRewardedAd();
     } else {
       _disposeRewardedAd();
@@ -2043,7 +2047,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
       _needsFreshPuzzleOnNextOpen = false;
     }
 
-    if (!_isPremium) _preloadRewardedAd();
+    if (!_adFree) _preloadRewardedAd();
 
     setState(() {});
   }
@@ -2460,7 +2464,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
           defaultTargetPlatform == TargetPlatform.iOS);
 
   Duration _premiumPuzzleActionRemaining(_RewardedPuzzleAction action) {
-    if (!_isPremium || !_premiumPuzzleActionWaiting(action)) {
+    if (!_adFree || !_premiumPuzzleActionWaiting(action)) {
       return Duration.zero;
     }
     final readyAt = switch (action) {
@@ -2509,7 +2513,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
   }
 
   String _puzzleActionStatusLabel(_RewardedPuzzleAction action) {
-    if (!_isPremium) {
+    if (!_adFree) {
       return _rewardedPuzzleActionAvailable ? "(with ad)" : "Please wait";
     }
     if (!_rewardedPuzzleActionAvailable) return "Please wait";
@@ -2635,7 +2639,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
   Future<void> _onHintPressed() async {
     if (!_hintAvailable) return;
     AppAnalytics.hintButtonTapped();
-    if (_isPremium) {
+    if (_adFree) {
       if (!_usePremiumPuzzleActionIfReady(_RewardedPuzzleAction.hint)) {
         return;
       }
@@ -2656,7 +2660,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
   Future<void> _onSkipPressed() async {
     if (!_skipAvailable) return;
     AppAnalytics.skipButtonTapped();
-    if (_isPremium) {
+    if (_adFree) {
       if (!_usePremiumPuzzleActionIfReady(_RewardedPuzzleAction.skip)) {
         return;
       }
@@ -2885,7 +2889,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     if (!_premiumStatusReady || !AdConsentService.instance.canRequestAds) {
       return Future.value(null);
     }
-    if (_isPremium) {
+    if (_adFree) {
       _debugRewarded("rewarded load skipped; premium mode active");
       return Future.value(null);
     }
@@ -2952,7 +2956,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
       rewardedAdLoadCallback: RewardedAdLoadCallback(
         onAdLoaded: (ad) {
           if (!mounted ||
-              _isPremium ||
+              _adFree ||
               !AdConsentService.instance.canRequestAds) {
             _rewardedAdLoadFuture = null;
             ad.dispose();
@@ -2998,7 +3002,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
   }
 
   void _preloadRewardedAd() {
-    if (_isPremium) {
+    if (_adFree) {
       _disposeRewardedAd();
       return;
     }
@@ -3029,11 +3033,11 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     required _RewardedPuzzleAction action,
     required VoidCallback onRewardEarned,
   }) async {
-    if (_isPremium || !AdConsentService.instance.canRequestAds) {
+    if (_adFree || !AdConsentService.instance.canRequestAds) {
       return _RewardedAdResult.unavailable;
     }
     final ad = _rewardedAd ?? await _loadRewardedAd(reason: "show");
-    if (_isPremium || !AdConsentService.instance.canRequestAds) {
+    if (_adFree || !AdConsentService.instance.canRequestAds) {
       ad?.dispose();
       _rewardedAd = null;
       return _RewardedAdResult.unavailable;
@@ -3954,14 +3958,14 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
       backgroundColor: cs.surface,
       body: SafeArea(
           child: NativeAdScope(
-        enabled: _premiumStatusReady && !_isPremium,
+        enabled: _premiumStatusReady && !_adFree,
         child: IndexedStack(
           index: _tab,
           children: [
             HomeTab(
               active: _tab == 0,
               prewarmBanner: false,
-              adsDisabled: !_premiumStatusReady || _isPremium,
+              adsDisabled: !_premiumStatusReady || _adFree,
               lockEnabled: _lockEnabled,
               indefiniteUnlock: _indefiniteUnlock,
               unlockRemaining: _unlockRemaining,
@@ -4003,7 +4007,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
             PuzzleTab(
               active: _tab == 1,
               prewarmBanner: false,
-              adsDisabled: !_premiumStatusReady || _isPremium,
+              adsDisabled: !_premiumStatusReady || _adFree,
               puzzle: _puzzle,
               loading: _loadingPuzzle,
               loadError: _loadError,
@@ -4033,11 +4037,12 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
             SettingsTab(
               active: _tab == 2,
               prewarmBanner: false,
-              adsDisabled: !_premiumStatusReady || _isPremium,
+              adsDisabled: !_premiumStatusReady || _adFree,
               lockEnabled: _lockEnabled,
               indefiniteUnlock: _indefiniteUnlock,
               unlockRemaining: _unlockRemaining,
               isPremium: _isPremium,
+              isLite: _premiumAccess.hasLite,
               difficulty: _effectiveDifficulty,
               themeMode: widget.themeMode,
               onThemeModeChanged: _onThemeModeChangedFromSettings,

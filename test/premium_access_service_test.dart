@@ -284,4 +284,63 @@ void main() {
           isFalse);
     }
   });
+
+  group('Lite', () {
+    test('stays hidden until RevenueCat offers it', () async {
+      await Future.wait(
+          [service.refreshPremiumStatus(), service.loadOffering()]);
+      expect(service.litePackage, isNull);
+      expect(service.liteForSale, isFalse);
+      client.liteOffered = true;
+      await service.loadOffering();
+      expect(service.liteForSale, isTrue);
+      expect(service.litePrice, 'LOCAL 2.49');
+    });
+
+    test('Lite gives Premium features but keeps ads', () async {
+      client.liteOffered = true;
+      await service.loadOffering();
+      client.purchaseInfo = customer(lite: true);
+      expect(await service.subscribeLite(), 'Lite is now active.');
+      expect(client.purchasedPackage, liteMonthly);
+      expect(service.isPremium, isTrue);
+      expect(service.hasLite, isTrue);
+      expect(service.isAdFree, isFalse);
+      expect(service.liteForSale, isFalse);
+    });
+
+    test('a Lite gift granted in RevenueCat works without an offering',
+        () async {
+      client.info = customer(lite: true);
+      await service.refreshPremiumStatus();
+      expect(service.hasLite, isTrue);
+      expect(service.isAdFree, isFalse);
+    });
+
+    test('upgrading from Lite replaces the Lite plan and removes ads',
+        () async {
+      client.info = customer(lite: true);
+      await Future.wait(
+          [service.refreshPremiumStatus(), service.loadOffering()]);
+      client.purchaseInfo = customer(premium: true);
+      expect(await service.subscribe(), 'Premium is now active.');
+      expect(client.replacedProductId, 'fixture.lite:monthly');
+      expect(service.hasLite, isFalse);
+      expect(service.isAdFree, isTrue);
+    });
+
+    test('Premium wins when both are active', () async {
+      client.info = customer(premium: true, lite: true);
+      await service.refreshPremiumStatus();
+      expect(service.hasLite, isFalse);
+      expect(service.isAdFree, isTrue);
+    });
+
+    test('a Premium purchase from free replaces nothing', () async {
+      await service.loadOffering();
+      await service.subscribe();
+      expect(client.replacedProductId, isNull);
+    });
+  });
 }
+

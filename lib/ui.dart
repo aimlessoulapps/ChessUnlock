@@ -1783,6 +1783,9 @@ class SettingsTab extends StatelessWidget {
   final Duration unlockRemaining;
   final bool isPremium;
 
+  /// Lite is active: Premium features, ads stay.
+  final bool isLite;
+
   final String difficulty;
 
   final AppThemeMode themeMode;
@@ -1805,6 +1808,7 @@ class SettingsTab extends StatelessWidget {
     required this.indefiniteUnlock,
     required this.unlockRemaining,
     required this.isPremium,
+    this.isLite = false,
     required this.difficulty,
     required this.themeMode,
     required this.onThemeModeChanged,
@@ -1849,12 +1853,16 @@ class SettingsTab extends StatelessWidget {
                     icon: isPremium
                         ? Icons.verified_rounded
                         : Icons.workspace_premium_rounded,
-                    title: isPremium
-                        ? "ChessUnlock Premium active"
-                        : "Get ChessUnlock Premium",
-                    subtitle: isPremium
-                        ? "Premium features are unlocked"
-                        : "Unlock premium features",
+                    title: isLite
+                        ? "ChessUnlock Lite active"
+                        : isPremium
+                            ? "ChessUnlock Premium active"
+                            : "Get ChessUnlock Premium",
+                    subtitle: isLite
+                        ? "Premium features with ads. Upgrade to remove ads"
+                        : isPremium
+                            ? "Premium features are unlocked"
+                            : "Unlock premium features",
                     trailing: Icon(
                       isPremium
                           ? Icons.check_circle_rounded
@@ -3029,11 +3037,14 @@ class PaywallScreen extends StatelessWidget {
               ),
               const SizedBox(height: 16),
               GlassCard(
-                child: Text(access.isPremium
-                    ? 'Premium active'
-                    : (access.monthlyPrice == null
-                        ? 'Monthly subscription unavailable'
-                        : '${access.monthlyPrice} / month')),
+                child: Text(access.hasLite
+                    ? 'Lite active. Premium removes ads'
+                        '${access.monthlyPrice == null ? '' : ' for ${access.monthlyPrice} / month'}.'
+                    : access.isPremium
+                        ? 'Premium active'
+                        : (access.monthlyPrice == null
+                            ? 'Monthly subscription unavailable'
+                            : '${access.monthlyPrice} / month')),
               ),
               const SizedBox(height: 16),
               Text(
@@ -3048,19 +3059,65 @@ class PaywallScreen extends StatelessWidget {
               FilledButton(
                 onPressed: access.busy
                     ? null
-                    : access.hasSubscriptionPremium
-                        ? () => openSubscriptionManagement(context, access)
-                        : access.hasLocalOverride
+                    : access.hasLite
+                        ? (access.monthlyPackage == null
                             ? null
-                            : access.monthlyPackage == null
+                            : () => _perform(context, access.subscribe))
+                        : access.hasSubscriptionPremium
+                            ? () => openSubscriptionManagement(context, access)
+                            : access.hasLocalOverride
                                 ? null
-                                : () => _perform(context, access.subscribe),
-                child: Text(access.hasSubscriptionPremium
-                    ? 'Manage Subscription'
-                    : access.hasLocalOverride
-                        ? 'Premium active (code)'
-                        : 'Continue / Subscribe Monthly'),
+                                : access.monthlyPackage == null
+                                    ? null
+                                    : () => _perform(context, access.subscribe),
+                child: Text(access.hasLite
+                    ? 'Upgrade to Premium'
+                    : access.hasSubscriptionPremium
+                        ? 'Manage Subscription'
+                        : access.hasLocalOverride
+                            ? 'Premium active (code)'
+                            : 'Continue / Subscribe Monthly'),
               ),
+              if (access.hasLite)
+                TextButton(
+                  onPressed: access.busy
+                      ? null
+                      : () => openSubscriptionManagement(context, access),
+                  child: const Text('Manage Lite subscription'),
+                ),
+              if (access.liteForSale) ...[
+                const SizedBox(height: 12),
+                GlassCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        'ChessUnlock Lite',
+                        style: Theme.of(context)
+                            .textTheme
+                            .titleMedium
+                            ?.copyWith(fontWeight: FontWeight.w800),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'All Premium features, but ads stay. '
+                        '${access.litePrice} / month.',
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                              color: cs.onSurfaceVariant,
+                              fontWeight: FontWeight.w600,
+                            ),
+                      ),
+                      const SizedBox(height: 8),
+                      OutlinedButton(
+                        onPressed: access.busy
+                            ? null
+                            : () => _perform(context, access.subscribeLite),
+                        child: const Text('Subscribe to Lite'),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               const SizedBox(height: 4),
               Wrap(
                 alignment: WrapAlignment.center,

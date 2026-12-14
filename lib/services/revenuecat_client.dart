@@ -6,7 +6,10 @@ abstract class RevenueCatClient {
   Future<void> configure();
   Future<CustomerInfo> customerInfo();
   Future<Offerings> offerings();
-  Future<CustomerInfo> purchase(Package package);
+  /// [replacingProductId] is the store product being replaced (Lite when
+  /// upgrading to Premium) so Google Play switches the plan instead of
+  /// starting a second subscription.
+  Future<CustomerInfo> purchase(Package package, {String? replacingProductId});
   Future<CustomerInfo> restore();
   void addListener(void Function(CustomerInfo) listener);
   void removeListener(void Function(CustomerInfo) listener);
@@ -62,8 +65,26 @@ class StoreRevenueCatClient implements RevenueCatClient {
   @override
   Future<Offerings> offerings() => Purchases.getOfferings();
   @override
-  Future<CustomerInfo> purchase(Package package) async =>
-      (await Purchases.purchase(PurchaseParams.package(package))).customerInfo;
+  Future<CustomerInfo> purchase(
+    Package package, {
+    String? replacingProductId,
+  }) async {
+    // Play product IDs can arrive as "subscription:base-plan"; Play wants the
+    // subscription ID alone. iOS upgrades inside the subscription group.
+    final oldId = replacingProductId?.split(':').first;
+    final change = defaultTargetPlatform == TargetPlatform.android &&
+            oldId != null &&
+            oldId.isNotEmpty
+        ? StoreProductChangeInfo(
+            oldId,
+            replacementMode: StoreReplacementMode.withTimeProration,
+          )
+        : null;
+    return (await Purchases.purchase(
+      PurchaseParams.package(package, productChangeInfo: change),
+    ))
+        .customerInfo;
+  }
   @override
   Future<CustomerInfo> restore() => Purchases.restorePurchases();
   @override
