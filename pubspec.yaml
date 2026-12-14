@@ -20,7 +20,7 @@ dependencies:
   chess: ^0.8.1
   advanced_chess_board:
     path: packages/advanced_chess_board
-  google_mobile_ads: ^8.0.0
+  google_mobile_ads: ^9.3.0
   firebase_crashlytics: ^5.2.2
   purchases_flutter: ^10.4.0
 
