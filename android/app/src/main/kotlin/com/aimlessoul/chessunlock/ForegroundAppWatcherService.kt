@@ -1,8 +1,10 @@
 package com.aimlessoul.chessunlock
 
 import android.app.*
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -24,6 +26,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import java.lang.ref.WeakReference
@@ -105,9 +108,35 @@ class ForegroundAppWatcherService : Service() {
     private var audioFocusRequest: Any? = null
     private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { }
 
+    // Fix 17: no Usage Stats polling while the screen is off. The service
+    // keeps running; polling restarts as soon as the screen comes back.
+    private var screenOff = false
+    private var screenReceiverRegistered = false
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    screenOff = true
+                    clearPendingBlockedPackage()
+                    handler.removeCallbacks(tick)
+                }
+                // SCREEN_ON covers phones with no lock screen; USER_PRESENT
+                // fires right after unlocking, so a blocked app opened then
+                // is checked at once.
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                    screenOff = false
+                    if (running) {
+                        handler.removeCallbacks(tick)
+                        handler.post(tick)
+                    }
+                }
+            }
+        }
+    }
+
     private val tick = object : Runnable {
         override fun run() {
-            if (!running) return
+            if (!running || screenOff) return
 
             try {
                 val locked = PrefBridge.getLockedPackages(this@ForegroundAppWatcherService)
@@ -215,7 +244,28 @@ class ForegroundAppWatcherService : Service() {
         running = true
         activeService = WeakReference(this)
         WatcherRecovery.clear(this)
+        registerScreenReceiver()
         handler.post(tick)
+    }
+
+    private fun registerScreenReceiver() {
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+            screenOff = !pm.isInteractive
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            }
+            ContextCompat.registerReceiver(
+                this, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            screenReceiverRegistered = true
+        } catch (error: Throwable) {
+            // Without the receiver, keep polling as before.
+            screenOff = false
+            Log.w("ChessUnlockWatcher", "Screen state receiver unavailable", error)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -244,6 +294,13 @@ class ForegroundAppWatcherService : Service() {
 
     private fun stopMonitoring() {
         running = false
+        if (screenReceiverRegistered) {
+            screenReceiverRegistered = false
+            try {
+                unregisterReceiver(screenReceiver)
+            } catch (_: Throwable) {
+            }
+        }
         if (activeService.get() === this) activeService.clear()
         hideOverlay()
         handler.removeCallbacksAndMessages(null)
