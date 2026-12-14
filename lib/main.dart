@@ -597,6 +597,9 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      final waiter = _resumeWaiter;
+      _resumeWaiter = null;
+      if (waiter != null && !waiter.isCompleted) waiter.complete();
       if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
         _queueExpirySync();
       }
@@ -755,8 +758,25 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
         key == "distraction" ||
         key == "goal" ||
         key == "strictness") {
-      AppAnalytics.onboardingAnswer(question: key, answer: answer);
+      // The "Other" text box saves on every keystroke; log the answer only
+      // when its label changes, not once per letter.
+      final label = answer.startsWith("Other") ? "Other" : answer;
+      if (_loggedOnboardingAnswers[key] != label) {
+        _loggedOnboardingAnswers[key] = label;
+        AppAnalytics.onboardingAnswer(question: key, answer: answer);
+      }
     }
+  }
+
+  final Map<String, String> _loggedOnboardingAnswers = {};
+  Completer<void>? _resumeWaiter;
+
+  /// Completes the next time the app comes back to the foreground.
+  Future<void> _waitForAppResume({
+    Duration timeout = const Duration(minutes: 10),
+  }) {
+    final waiter = _resumeWaiter ??= Completer<void>();
+    return waiter.future.timeout(timeout, onTimeout: () {});
   }
 
   Future<NativeAppSelectionResult?> _refreshAppLockSelectionSummary({
@@ -808,6 +828,8 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
         builder: (_) => OnboardingFlow(
           onAnswerSelected: _saveOnboardingAnswer,
           onPermissionContinue: _runOnboardingPermissionSetup,
+          onPageViewed: (index, name) =>
+              AppAnalytics.onboardingPageViewed(index: index, page: name),
         ),
       ),
     );
@@ -830,13 +852,44 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     final permissionStatus = await _appLock.checkPermissions(
       requiresOverlay: false,
     );
+    final permissionName =
+        _appLock.usesNativeAppPicker ? "screen_time" : "usage_access";
+    AppAnalytics.onboardingPermissionState(
+      permission: permissionName,
+      stage: "before",
+      granted: permissionStatus.isReady,
+    );
+
+    Future<void> logAfter() async {
+      final after = await _appLock.checkPermissions(requiresOverlay: false);
+      AppAnalytics.onboardingPermissionState(
+        permission: permissionName,
+        stage: "after",
+        granted: after.isReady,
+      );
+    }
 
     switch (permissionStatus.issue) {
       case AppLockPermissionIssue.usageAccessRequired:
+        final resumed = _waitForAppResume();
         await _appLock.openUsageAccessSettings();
+        // Check again when the user comes back from Settings. If Settings
+        // never opened, don't leave onboarding waiting.
+        await Future<void>.delayed(const Duration(milliseconds: 1500));
+        if (WidgetsBinding.instance.lifecycleState ==
+                AppLifecycleState.resumed &&
+            _resumeWaiter != null) {
+          _resumeWaiter = null;
+        } else {
+          await resumed;
+        }
+        if (!mounted) return;
+        await logAfter();
         break;
       case AppLockPermissionIssue.screenTimeAuthorizationRequired:
         await _appLock.requestInitialPermissionSetup();
+        if (!mounted) return;
+        await logAfter();
         break;
       case AppLockPermissionIssue.unsupported:
         _snack(_appLock.unsupportedMessage);

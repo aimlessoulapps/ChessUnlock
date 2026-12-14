@@ -209,11 +209,15 @@ typedef OnboardingAnswerSelected = Future<void> Function(
 
 class OnboardingFlow extends StatefulWidget {
   final OnboardingAnswerSelected onAnswerSelected;
+
+  /// Called with the page's index and name each time a page is shown.
+  final void Function(int index, String name)? onPageViewed;
   final Future<void> Function() onPermissionContinue;
 
   const OnboardingFlow({
     super.key,
     required this.onAnswerSelected,
+    this.onPageViewed,
     required this.onPermissionContinue,
   });
 
@@ -231,7 +235,23 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
   static const _pages = 5;
   static const _sourceOptions = ["Social media", "Google/Ai", "Other"];
 
+  static const _pageNames = [
+    "welcome",
+    "source",
+    "small_puzzles",
+    "permission",
+    "ready",
+  ];
+
   bool get _isQuestionPage => _questionKeyForPage(_page) != null;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.onPageViewed?.call(0, _pageNames[0]);
+    });
+  }
 
   bool get _canContinue {
     final key = _questionKeyForPage(_page);
@@ -360,7 +380,10 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
                   child: PageView(
                     controller: _pageController,
                     physics: const NeverScrollableScrollPhysics(),
-                    onPageChanged: (page) => setState(() => _page = page),
+                    onPageChanged: (page) {
+                      setState(() => _page = page);
+                      widget.onPageViewed?.call(page, _pageNames[page]);
+                    },
                     children: [
                       const _OnboardingCopyPage(
                         icon: Icons.lock_open_rounded,

@@ -50,6 +50,36 @@ class AppAnalytics {
         },
       );
 
+  static void onboardingPageViewed({
+    required int index,
+    required String page,
+  }) =>
+      _log(
+        "onboarding_page_viewed",
+        parameters: {
+          ..._screenParameters(_onboardingScreen),
+          "page_index": index,
+          "page_name": page,
+        },
+      );
+
+  /// [stage] is "before" (when the permission page's Continue is tapped) or
+  /// "after" (when the user comes back from the system screen).
+  static void onboardingPermissionState({
+    required String permission,
+    required String stage,
+    required bool granted,
+  }) =>
+      _log(
+        "onboarding_permission_state",
+        parameters: {
+          ..._screenParameters(_onboardingScreen),
+          "permission": permission,
+          "stage": stage,
+          "granted": granted ? "yes" : "no",
+        },
+      );
+
   static void onboardingChooseAppsButtonTapped() => _log(
         "onboarding_choose_apps_button_tapped",
         parameters: _screenParameters(_onboardingScreen),
