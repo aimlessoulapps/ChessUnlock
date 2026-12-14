@@ -28,6 +28,7 @@ import 'services/lock_state_controller.dart';
 import 'services/premium_access_service.dart';
 import 'services/puzzle_queue_service.dart';
 import 'services/puzzle_moves.dart';
+import 'services/analytics_consent.dart';
 import 'services/stats_repository.dart';
 import 'ui.dart';
 
@@ -35,6 +36,9 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final firebaseReady = await _initializeFirebaseIfConfigured();
   if (firebaseReady) {
+    // Fix 13: apply the last known privacy consent before any analytics
+    // event; refreshed again once UMP has checked (below).
+    await AnalyticsConsent.apply();
     AppCrashlytics.initializeErrorHandling();
     AppCrashlytics.logAppOpened();
     AppCrashlytics.runDebugCrashTestIfRequested();
@@ -42,6 +46,11 @@ Future<void> main() async {
   final openPuzzleOnStart =
       await createAppLockService().consumeOpenPuzzleRequest();
   runApp(MyApp(initialTab: openPuzzleOnStart ? 1 : 0));
+  if (firebaseReady) {
+    // Runs after the UMP update/form and after the privacy options form.
+    AdConsentService.instance
+        .addListener(() => unawaited(AnalyticsConsent.apply()));
+  }
   WidgetsBinding.instance.addPostFrameCallback((_) {
     unawaited(AdConsentService.instance.initialize());
   });
