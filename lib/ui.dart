@@ -750,6 +750,7 @@ class HomeTab extends StatelessWidget {
   final Map<String, Uint8List> iconsByPkg;
 
   final int emergencyUnlockRemaining;
+  final int emergencyUnlockMinutes;
   final Duration emergencyUnlockActiveRemaining;
   final bool emergencyUnlockBusy;
   final VoidCallback onEmergencyUnlock;
@@ -779,6 +780,7 @@ class HomeTab extends StatelessWidget {
     required this.accuracyPct,
     required this.iconsByPkg,
     required this.emergencyUnlockRemaining,
+    this.emergencyUnlockMinutes = 1,
     required this.emergencyUnlockActiveRemaining,
     required this.emergencyUnlockBusy,
     required this.onEmergencyUnlock,
@@ -992,6 +994,7 @@ class HomeTab extends StatelessWidget {
                                   child: EmergencyUnlockButton(
                                 compact: true,
                                 remaining: emergencyUnlockRemaining,
+                                minutes: emergencyUnlockMinutes,
                                 activeRemaining: emergencyUnlockActiveRemaining,
                                 busy: emergencyUnlockBusy,
                                 onTap: onEmergencyUnlock,
@@ -1127,6 +1130,7 @@ class HomeTab extends StatelessWidget {
 class EmergencyUnlockButton extends StatelessWidget {
   final bool compact;
   final int remaining;
+  final int minutes;
   final Duration activeRemaining;
   final bool busy;
   final VoidCallback onTap;
@@ -1135,6 +1139,7 @@ class EmergencyUnlockButton extends StatelessWidget {
     super.key,
     this.compact = false,
     required this.remaining,
+    this.minutes = 1,
     required this.activeRemaining,
     required this.busy,
     required this.onTap,
@@ -1158,7 +1163,8 @@ class EmergencyUnlockButton extends StatelessWidget {
       enabled: canUse,
       label: isActive
           ? "Emergency unlock active, $badgeText remaining"
-          : "Emergency unlock, 1 minute, $safeRemaining remaining",
+          : "Emergency unlock, ${minutes == 1 ? "1 minute" : "$minutes minutes"}, "
+              "$safeRemaining remaining",
       child: OutlinedButton(
         onPressed: canUse ? onTap : null,
         style: OutlinedButton.styleFrom(
@@ -1182,7 +1188,7 @@ class EmergencyUnlockButton extends StatelessWidget {
                           .textTheme
                           .labelSmall
                           ?.copyWith(fontWeight: FontWeight.w900)),
-                  Text(isActive ? badgeText : '$badgeText / 1 min',
+                  Text(isActive ? badgeText : '$badgeText / $minutes min',
                       textAlign: TextAlign.center,
                       style: Theme.of(context).textTheme.labelSmall),
                 ],
@@ -1206,7 +1212,7 @@ class EmergencyUnlockButton extends StatelessWidget {
                             ),
                       ),
                       Text(
-                        "1 min",
+                        "$minutes min",
                         style: Theme.of(context).textTheme.labelSmall?.copyWith(
                               color: cs.onSurfaceVariant,
                               fontWeight: FontWeight.w700,
@@ -3009,7 +3015,7 @@ class PaywallScreen extends StatelessWidget {
                     const SizedBox(height: 10),
                     const _PremiumFeatureRow(
                       icon: Icons.bolt_rounded,
-                      title: "3 emergency 1-minute unlocks per day",
+                      title: "5 emergency 3-minute unlocks per day",
                     ),
                     const SizedBox(height: 10),
                     const _PremiumFeatureRow(

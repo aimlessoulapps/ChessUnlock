@@ -1899,7 +1899,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     if (!mounted) return false;
     if (minutes != null &&
         !(emergency
-            ? minutes == EmergencyUnlockService.unlockMinutes
+            ? minutes == _emergencyUnlock.unlockMinutes
             : _premiumAccess.canUnlockForMinutes(minutes))) {
       if (!emergency &&
           PremiumAccessService.unlockMinuteOptions.contains(minutes)) {
@@ -3374,16 +3374,14 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     try {
       await _refreshPremiumAndEmergencyState();
       await _syncLockStateToStorageAndWatcher(includeUnlockState: false);
-      final saved = await _unlockForMinutes(
-        EmergencyUnlockService.unlockMinutes,
-        emergency: true,
-      );
+      final minutes = _emergencyUnlock.unlockMinutes;
+      final saved = await _unlockForMinutes(minutes, emergency: true);
       if (!mounted) return;
       if (saved) {
-        _homeEmergencyUnlockActiveUntil = DateTime.now().add(
-          const Duration(minutes: EmergencyUnlockService.unlockMinutes),
-        );
-        _snack("Emergency unlock started for 1 minute.");
+        _homeEmergencyUnlockActiveUntil =
+            DateTime.now().add(Duration(minutes: minutes));
+        _snack("Emergency unlock started for "
+            "${minutes == 1 ? "1 minute" : "$minutes minutes"}.");
       }
     } finally {
       if (mounted) {
@@ -3996,6 +3994,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
               accuracyPct: _accuracyPct,
               iconsByPkg: _iconsByPkg,
               emergencyUnlockRemaining: _emergencyUnlock.remainingToday,
+              emergencyUnlockMinutes: _emergencyUnlock.unlockMinutes,
               emergencyUnlockActiveRemaining:
                   _homeEmergencyUnlockActiveRemaining,
               emergencyUnlockBusy: _homeEmergencyUnlockBusy,

@@ -19,8 +19,16 @@ class EmergencyUnlockService extends ChangeNotifier {
   bool _recording = false;
   (String, int)? _pendingUse;
   static const _channel = MethodChannel('chesslock/system');
-  int get dailyLimit => _isPremium() ? 3 : 1;
-  static const int unlockMinutes = 1;
+  static const int freeDailyLimit = 3;
+  static const int premiumDailyLimit = 5;
+  static const int freeUnlockMinutes = 1;
+  static const int premiumUnlockMinutes = 3;
+  static const int maxDailyLimit = premiumDailyLimit;
+
+  /// Free: 3 a day for 1 minute each. Premium and Lite: 5 a day, 3 minutes.
+  int get dailyLimit => _isPremium() ? premiumDailyLimit : freeDailyLimit;
+  int get unlockMinutes =>
+      _isPremium() ? premiumUnlockMinutes : freeUnlockMinutes;
   static const dayKeyPrefsKey = "premium.emergencyUnlock.dayKey.v1";
   static const countPrefsKey = "premium.emergencyUnlock.count.v1";
 
@@ -41,7 +49,7 @@ class EmergencyUnlockService extends ChangeNotifier {
       // Ignore a malformed answer instead of throwing; fall back to prefs.
       if (rawDay is String && rawCount is num) {
         final nextDay = rawDay;
-        final nextCount = rawCount.toInt().clamp(0, 3);
+        final nextCount = rawCount.toInt().clamp(0, maxDailyLimit);
         final changed = _dayKey != nextDay || _usedToday != nextCount;
         _dayKey = nextDay;
         _usedToday = nextCount;
@@ -57,7 +65,7 @@ class EmergencyUnlockService extends ChangeNotifier {
     final storedCount = prefs.getInt(countPrefsKey) ?? 0;
 
     final nextDay = storedDay == today ? storedDay! : today;
-    final nextCount = storedDay == today ? storedCount.clamp(0, 3) : 0;
+    final nextCount = storedDay == today ? storedCount.clamp(0, maxDailyLimit) : 0;
     final changed = _dayKey != nextDay || _usedToday != nextCount;
 
     _dayKey = nextDay;

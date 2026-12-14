@@ -32,8 +32,12 @@ object PrefBridge {
         "flutter.premium.emergencyUnlock.dayKey.v1"
     private const val FLUTTER_EMERGENCY_UNLOCK_COUNT =
         "flutter.premium.emergencyUnlock.count.v1"
-    private const val DEFAULT_EMERGENCY_UNLOCK_DAILY_LIMIT = 1
+    // Free: 3 a day for 1 minute. Premium and Lite: 5 a day for 3 minutes.
+    private const val DEFAULT_EMERGENCY_UNLOCK_DAILY_LIMIT = 3
+    private const val PREMIUM_EMERGENCY_UNLOCK_DAILY_LIMIT = 5
+    private const val MAX_EMERGENCY_UNLOCK_DAILY_LIMIT = 5
     private const val EMERGENCY_UNLOCK_DURATION_MS = 60_000L
+    private const val PREMIUM_EMERGENCY_UNLOCK_DURATION_MS = 180_000L
 
     enum class EmergencyUnlockResult {
         UNLOCKED,
@@ -282,7 +286,7 @@ object PrefBridge {
             .putString(K_EMERGENCY_UNLOCK_PACKAGE, packageName)
             .putLong(
                 K_EMERGENCY_UNLOCK_UNTIL_MS,
-                System.currentTimeMillis() + EMERGENCY_UNLOCK_DURATION_MS
+                System.currentTimeMillis() + emergencyUnlockDurationMs(ctx)
             )
             .apply()
 
@@ -323,6 +327,19 @@ object PrefBridge {
         return unlockUntilMs - now
     }
 
+    private fun premiumValidForEmergency(ctx: Context): Boolean {
+        val prefs = watcherPrefs(ctx)
+        return prefs.getBoolean(K_PREMIUM_ACTIVE, false) &&
+            prefs.getLong(K_PREMIUM_VALID_UNTIL_MS, 0L) > System.currentTimeMillis()
+    }
+
+    fun emergencyUnlockDurationMs(ctx: Context): Long =
+        if (premiumValidForEmergency(ctx)) PREMIUM_EMERGENCY_UNLOCK_DURATION_MS
+        else EMERGENCY_UNLOCK_DURATION_MS
+
+    fun getEmergencyUnlockMinutes(ctx: Context): Int =
+        (emergencyUnlockDurationMs(ctx) / 60_000L).toInt()
+
     fun getEmergencyUnlockRemaining(ctx: Context): Int {
         val usage = normalizedEmergencyUsage(ctx)
         return (usage.limit - usage.count).coerceAtLeast(0)
@@ -357,9 +374,13 @@ object PrefBridge {
         )
         val premiumValid = prefs.getBoolean(K_PREMIUM_ACTIVE, false) &&
             prefs.getLong(K_PREMIUM_VALID_UNTIL_MS, 0L) > System.currentTimeMillis()
-        val normalizedLimit = if (premiumValid) 3 else 1
+        val normalizedLimit = if (premiumValid) {
+            PREMIUM_EMERGENCY_UNLOCK_DAILY_LIMIT
+        } else {
+            DEFAULT_EMERGENCY_UNLOCK_DAILY_LIMIT
+        }
         val normalizedCount = if (rawDayKey == today || nativeCount > 0 || flutterCount > 0) {
-            rawCount.coerceIn(0, 3)
+            rawCount.coerceIn(0, MAX_EMERGENCY_UNLOCK_DAILY_LIMIT)
         } else {
             0
         }

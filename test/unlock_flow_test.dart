@@ -496,35 +496,38 @@ void main() {
 
     for (final premium in [false, true]) {
       testWidgets(
-          '$platform emergency quota and one-minute unlock premium=$premium',
+          '$platform emergency quota and unlock length premium=$premium',
           (tester) async {
         await launch(tester, platform, premium: premium);
         HomeTab home() =>
             tester.widget<HomeTab>(find.byType(HomeTab, skipOffstage: false));
-        expect(home().emergencyUnlockRemaining, premium ? 3 : 1);
+        expect(home().emergencyUnlockRemaining, premium ? 5 : 3);
+        expect(home().emergencyUnlockMinutes, premium ? 3 : 1);
+        final ms = premium ? 180000 : 60000;
         home().onEmergencyUnlock();
         await pumpFrames(tester);
         expect(find.byType(PaywallScreen), findsNothing);
-        expect(home().emergencyUnlockRemaining, premium ? 2 : 0);
+        expect(home().emergencyUnlockRemaining, premium ? 4 : 2);
         final prefs = await SharedPreferences.getInstance();
         expect(prefs.getInt('premium.emergencyUnlock.count.v1'), 1);
         expect(
             prefs.getInt('unlockUntilMs')! -
                 DateTime.now().millisecondsSinceEpoch,
-            closeTo(60000, 5000));
+            closeTo(ms, 5000));
         if (platform == TargetPlatform.iOS) {
           expect(
               calls
                   .lastWhere((c) => c.method == 'unlockFor')
                   .arguments['durationMs'],
-              60000);
+              ms);
         }
         home().onEmergencyUnlock();
         await pumpFrames(tester);
         expect(prefs.getInt('premium.emergencyUnlock.count.v1'), 1);
         client.emit(customer(premium: !premium));
         await pumpFrames(tester);
-        expect(home().emergencyUnlockRemaining, premium ? 0 : 2);
+        expect(home().emergencyUnlockRemaining, premium ? 2 : 4);
+        expect(home().emergencyUnlockMinutes, premium ? 1 : 3);
         await disposeApp(tester);
       });
     }
@@ -546,7 +549,7 @@ void main() {
           tester
               .widget<HomeTab>(find.byType(HomeTab, skipOffstage: false))
               .emergencyUnlockRemaining,
-          1);
+          3);
       await disposeApp(tester);
     });
 

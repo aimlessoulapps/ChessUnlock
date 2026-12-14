@@ -17,19 +17,23 @@ void main() {
     final service = create();
     addTearDown(service.dispose);
     await service.refreshUsage();
-    expect(service.remainingToday, 1);
-    expect(await service.recordUseIfAvailable(), isTrue);
+    expect(service.remainingToday, 3);
+    expect(service.unlockMinutes, 1);
+    for (var i = 0; i < 3; i++) {
+      expect(await service.recordUseIfAvailable(), isTrue);
+    }
     expect(await service.recordUseIfAvailable(), isFalse);
     premium = true;
     expect(service.remainingToday, 2);
+    expect(service.unlockMinutes, 3);
     final restarted = create();
     addTearDown(restarted.dispose);
     await restarted.refreshUsage();
-    expect(restarted.usedToday, 1);
+    expect(restarted.usedToday, 3);
     expect(await restarted.recordUseIfAvailable(), isTrue);
     premium = false;
     await restarted.refreshUsage();
-    expect(restarted.usedToday, 2);
+    expect(restarted.usedToday, 4);
     expect(restarted.remainingToday, 0);
     premium = true;
     expect(restarted.remainingToday, 1);
@@ -38,9 +42,9 @@ void main() {
     now = DateTime(2026, 11, 2);
     await restarted.refreshUsage();
     expect(restarted.usedToday, 0);
-    expect(restarted.remainingToday, 3);
+    expect(restarted.remainingToday, 5);
     premium = false;
-    expect(restarted.remainingToday, 1);
+    expect(restarted.remainingToday, 3);
     final results = await Future.wait(
         [restarted.recordUseIfAvailable(), restarted.recordUseIfAvailable()]);
     expect(results.where((value) => value).length, 1);
@@ -53,15 +57,15 @@ void main() {
         isPremium: () => false);
     addTearDown(service.dispose);
     expect(await service.recordUseIfAvailable(refundable: true), isTrue);
-    expect(service.remainingToday, 0);
+    expect(service.remainingToday, 2);
     expect(await service.recordUseIfAvailable(refundable: true), isFalse);
     await service.refundFailedUse();
     await service.refundFailedUse();
-    expect(service.remainingToday, 1);
+    expect(service.remainingToday, 3);
     expect(await service.recordUseIfAvailable(refundable: true), isTrue);
     service.completeUse();
     await service.refundFailedUse();
-    expect(service.remainingToday, 0);
+    expect(service.remainingToday, 2);
   });
 
   test('refund does not erase another use or a new day', () async {

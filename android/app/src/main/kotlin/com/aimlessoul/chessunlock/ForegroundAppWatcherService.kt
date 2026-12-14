@@ -553,7 +553,8 @@ class ForegroundAppWatcherService : Service() {
         if (activeMs > 0L) {
             return "Emergency\n${formatCountdown(activeMs)}"
         }
-        return "Emergency\n1 min - ${PrefBridge.getEmergencyUnlockRemaining(this)} left"
+        val minutes = PrefBridge.getEmergencyUnlockMinutes(this)
+        return "Emergency\n$minutes min - ${PrefBridge.getEmergencyUnlockRemaining(this)} left"
     }
 
     private fun updateEmergencyButtonState() {
@@ -671,7 +672,9 @@ class ForegroundAppWatcherService : Service() {
     private fun handleEmergencyUnlockTap(blockedPkg: String) {
         when (PrefBridge.tryUseEmergencyUnlock(this, blockedPkg)) {
             PrefBridge.EmergencyUnlockResult.UNLOCKED -> {
-                Toast.makeText(this, "Emergency unlock started for 1 minute.", Toast.LENGTH_SHORT).show()
+                val minutes = PrefBridge.getEmergencyUnlockMinutes(this)
+                val label = if (minutes == 1) "1 minute" else "$minutes minutes"
+                Toast.makeText(this, "Emergency unlock started for $label.", Toast.LENGTH_SHORT).show()
                 clearPendingBlockedPackage()
                 if (overlayHeldOnHome) {
                     // The app was sent home when blocked; bring it back.

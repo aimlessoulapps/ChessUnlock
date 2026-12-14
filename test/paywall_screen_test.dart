@@ -133,7 +133,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(home: PaywallScreen(access: access)));
     expect(find.text('ChessUnlock Premium'), findsOneWidget);
     expect(find.text('Unlock apps for up to 180 minutes'), findsOneWidget);
-    expect(find.text('3 emergency 1-minute unlocks per day'), findsOneWidget);
+    expect(find.text('5 emergency 3-minute unlocks per day'), findsOneWidget);
     expect(find.text('LOCAL 4.99 / month'), findsOneWidget);
     expect(find.byType(Switch), findsNothing);
     expect(find.text('Manage Subscription'), findsNothing);
