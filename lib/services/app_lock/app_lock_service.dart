@@ -380,6 +380,25 @@ class IosScreenTimeAppLockService extends AppLockService {
   @override
   bool get usesNativeAppPicker => true;
 
+  // Fix 12: the shield's button posts a notification that opens ChessUnlock,
+  // so ask for notification permission when blocking starts.
+  @override
+  Future<void> requestNotificationPermissionIfNeeded() async {
+    try {
+      await _channel.invokeMethod("requestNotificationPermission");
+    } catch (_) {}
+  }
+
+  @override
+  Future<bool> consumeOpenPuzzleRequest() async {
+    try {
+      return await _channel.invokeMethod<bool>("consumeOpenPuzzleRequest") ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   @override
   String get unsupportedMessage => "Screen Time setup isn't available.";
 

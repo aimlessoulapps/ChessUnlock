@@ -4,6 +4,7 @@ import DeviceActivity
 import ManagedSettings
 import SwiftUI
 import UIKit
+import UserNotifications
 
 private let familyActivitySelectionStoreKey = "ios.familyActivitySelection.v1"
 private let screenTimeAppGroupIdentifier = "group.com.aimlessoul.chessunlock"
@@ -14,6 +15,10 @@ private let screenTimeSelectionAppCountStoreKey = "ios.screenTime.selectionAppli
 private let screenTimeSelectionCategoryCountStoreKey = "ios.screenTime.selectionCategoryCount.v1"
 private let screenTimeSelectionWebDomainCountStoreKey = "ios.screenTime.selectionWebDomainCount.v1"
 private let minimumNativeRelockIntervalMs: Int64 = 15 * 60 * 1000
+// Fix 12: shared with ShieldConfigurationExtension / ShieldActionExtension.
+private let shieldNotificationsAllowedStoreKey = "ios.shield.notificationsAllowed.v1"
+private let shieldOpenPuzzleRequestedAtStoreKey = "ios.shield.openPuzzleRequestedAtMs.v1"
+private let shieldOpenPuzzleRequestMaxAgeMs: Double = 10 * 60 * 1000
 
 private struct RelockMonitoringResult {
   let scheduled: Bool
@@ -63,6 +68,7 @@ final class ScreenTimeBridge: NSObject {
   }
 
   static func reconcileOnAppActivation() {
+    sharedBridge?.refreshShieldNotificationFlag()
     guard #available(iOS 15.2, *) else {
       return
     }
@@ -111,9 +117,56 @@ final class ScreenTimeBridge: NSObject {
       unlockFor(call.arguments, result)
     case "relockNow":
       relockNow(result)
+    case "requestNotificationPermission":
+      requestNotificationPermission(result)
+    case "consumeOpenPuzzleRequest":
+      result(consumeShieldOpenPuzzleRequest())
     default:
       result(FlutterMethodNotImplemented)
     }
+  }
+
+  // The shield can only point people to ChessUnlock with a notification, so
+  // keep the extensions told whether notifications are allowed.
+  func refreshShieldNotificationFlag() {
+    UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
+      self?.sharedDefaults.set(
+        Self.notificationsAllowed(settings.authorizationStatus),
+        forKey: shieldNotificationsAllowedStoreKey
+      )
+    }
+  }
+
+  private static func notificationsAllowed(_ status: UNAuthorizationStatus) -> Bool {
+    switch status {
+    case .authorized, .provisional, .ephemeral:
+      return true
+    default:
+      return false
+    }
+  }
+
+  private func requestNotificationPermission(_ result: @escaping FlutterResult) {
+    let center = UNUserNotificationCenter.current()
+    center.getNotificationSettings { [weak self] settings in
+      guard settings.authorizationStatus == .notDetermined else {
+        self?.refreshShieldNotificationFlag()
+        DispatchQueue.main.async { result(nil) }
+        return
+      }
+      center.requestAuthorization(options: [.alert, .sound]) { _, _ in
+        self?.refreshShieldNotificationFlag()
+        DispatchQueue.main.async { result(nil) }
+      }
+    }
+  }
+
+  private func consumeShieldOpenPuzzleRequest() -> Bool {
+    let requestedAt = sharedDefaults.double(forKey: shieldOpenPuzzleRequestedAtStoreKey)
+    guard requestedAt > 0 else { return false }
+    sharedDefaults.removeObject(forKey: shieldOpenPuzzleRequestedAtStoreKey)
+    let nowMs = Date().timeIntervalSince1970 * 1000
+    return nowMs - requestedAt <= shieldOpenPuzzleRequestMaxAgeMs
   }
 
   private var isScreenTimeApiAvailable: Bool {

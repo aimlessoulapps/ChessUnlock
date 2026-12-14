@@ -15,6 +15,22 @@ final class ShieldConfigurationExtension: ShieldConfigurationDataSource {
     text: "Open ChessUnlock",
     color: .white
   )
+  // Fix 12: iOS can't open ChessUnlock from a shield. The button posts a
+  // notification that does (ShieldActionExtension); without notification
+  // permission it can only close, so say that instead.
+  private let closeButtonLabel = ShieldConfiguration.Label(
+    text: "Close",
+    color: .white
+  )
+  private let closeSubtitle = ShieldConfiguration.Label(
+    text: "Open ChessUnlock to solve a puzzle.",
+    color: .secondaryLabel
+  )
+
+  private var notificationsAllowed: Bool {
+    UserDefaults(suiteName: "group.com.aimlessoul.chessunlock")?
+      .bool(forKey: "ios.shield.notificationsAllowed.v1") ?? false
+  }
   private let primaryButtonBackgroundColor = UIColor(
     red: 0.263,
     green: 0.839,
@@ -54,8 +70,8 @@ final class ShieldConfigurationExtension: ShieldConfigurationDataSource {
       backgroundColor: .systemBackground,
       icon: appIcon(),
       title: title,
-      subtitle: subtitle,
-      primaryButtonLabel: primaryButtonLabel,
+      subtitle: notificationsAllowed ? subtitle : closeSubtitle,
+      primaryButtonLabel: notificationsAllowed ? primaryButtonLabel : closeButtonLabel,
       primaryButtonBackgroundColor: primaryButtonBackgroundColor
     )
   }
