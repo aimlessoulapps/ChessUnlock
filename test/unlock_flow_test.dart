@@ -377,9 +377,10 @@ void main() {
       });
     }
 
-    for (final indefinite in [false, true]) {
+    for (final days in [1, 3, null]) {
+      final indefinite = days == null;
       testWidgets(
-          '$platform free Settings pause remains available indefinite=$indefinite',
+          '$platform free Settings pause remains available days=$days',
           (tester) async {
         await launch(tester, platform);
         await openWheel(tester);
@@ -389,9 +390,10 @@ void main() {
             .widget<SettingsTab>(find.byType(SettingsTab, skipOffstage: false));
         settings.onLockToggle(false);
         await pumpFrames(tester);
+        expect(find.text('Turn off for 24 hours'), findsNothing);
         await tester.tap(find.text(indefinite
             ? 'Turn off until I turn it back on'
-            : 'Turn off for 24 hours'));
+            : 'Turn off for ${days == 1 ? '1 day' : '$days days'}'));
         await pumpFrames(tester);
         if (indefinite) {
           await tester.tap(find.text('Turn off'));
@@ -404,7 +406,7 @@ void main() {
           expect(
               prefs.getInt('unlockUntilMs')! -
                   DateTime.now().millisecondsSinceEpoch,
-              closeTo(const Duration(hours: 24).inMilliseconds, 5000));
+              closeTo(Duration(days: days).inMilliseconds, 5000));
         }
         final method = platform == TargetPlatform.android
             ? 'syncWatcherState'
@@ -681,7 +683,7 @@ void main() {
     await disposeApp(tester);
   });
 
-  testWidgets('failed iOS 24-hour pause rolls back persisted state',
+  testWidgets('failed iOS 1-day pause rolls back persisted state',
       (tester) async {
     await launch(tester, TargetPlatform.iOS);
     await openWheel(tester);
@@ -692,7 +694,7 @@ void main() {
         .onLockToggle(false);
     await pumpFrames(tester);
     failScheduling = true;
-    await tester.tap(find.text('Turn off for 24 hours'));
+    await tester.tap(find.text('Turn off for 1 day'));
     await pumpFrames(tester);
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getBool('lockEnabled'), isTrue);

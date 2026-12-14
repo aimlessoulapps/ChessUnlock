@@ -7,6 +7,10 @@ import android.content.Intent
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
+        // The "blocking is off" notification doesn't survive a restart.
+        if (action != Intent.ACTION_LOCKED_BOOT_COMPLETED) {
+            BlockingOffNotification.sync(context)
+        }
         if (!PrefBridge.shouldRunWatcher(context)) return
         when (action) {
             // Exempt broadcasts; specialUse is allowed to start at boot.

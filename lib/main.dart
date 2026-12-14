@@ -1974,14 +1974,17 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     return saved;
   }
 
-  Future<bool> _unlockFor24h() async {
+  /// Turns blocking off for [days] days. A notification stays up while it
+  /// is off (Android: one that comes back if swiped; iPhone: reminders).
+  Future<bool> _turnOffForDays(int days) async {
     if (_unlockInFlight) return false;
     _unlockInFlight = true;
     final revision = ++_lockStateRevision;
+    final duration = Duration(days: days);
     try {
       _manualLockPause = true;
       _indefiniteUnlock = false;
-      _unlockedUntil = DateTime.now().add(const Duration(hours: 24));
+      _unlockedUntil = DateTime.now().add(duration);
       _lockEnabled = false;
       if (mounted) setState(() {});
 
@@ -1992,12 +1995,12 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
         if (revision != _lockStateRevision) {
           throw StateError("Unlock superseded");
         }
-        await _appLock.unlockFor(const Duration(hours: 24),
+        await _appLock.unlockFor(duration,
             unlockUntilMs: _unlockedUntil?.millisecondsSinceEpoch);
       });
       if (revision != _lockStateRevision) return false;
       _resetSolvedUnlockFlow();
-      _loadPuzzleNowOrOnNextOpen("unlock24h");
+      _loadPuzzleNowOrOnNextOpen("turn_off_${days}d");
       if (mounted) setState(() {});
       return true;
     } catch (_) {
@@ -3593,6 +3596,11 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     await _showDisableOptionsSheet();
   }
 
+  // Sawan's choice (Dec 14): 1 day, 3 days, or until turned back on.
+  static const _turnOffDayOptions = [1, 3];
+
+  static String _daysLabel(int days) => days == 1 ? "1 day" : "$days days";
+
   Future<void> _showDisableOptionsSheet() async {
     await showModalBottomSheet<void>(
       context: context,
@@ -3620,31 +3628,35 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
               ),
               const SizedBox(height: 8),
               Text(
-                "You’ll have to manually turn it back on in Settings.",
+                "A ChessUnlock notification stays up while blocking is off.",
                 style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
                       color: cs.onSurfaceVariant,
                     ),
               ),
               const SizedBox(height: 12),
-              ActionTile(
-                title: "Turn off for 24 hours",
-                subtitle: "Auto re-locks after 24h",
-                icon: Icons.schedule_rounded,
-                onTap: () async {
-                  Navigator.pop(ctx);
-                  final saved = await _unlockFor24h();
-                  if (!mounted) return;
-                  if (saved) {
-                    AppAnalytics.lockStatusChanged(false);
-                    AppAnalytics.appLockPaused(unlockDurationMinutes: 1440);
-                    _snack("Unlocked for 24 hours.");
-                  }
-                },
-              ),
-              const SizedBox(height: 8),
+              for (final days in _turnOffDayOptions) ...[
+                ActionTile(
+                  title: "Turn off for ${_daysLabel(days)}",
+                  subtitle: "Blocking comes back on by itself",
+                  icon: Icons.schedule_rounded,
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    await _appLock.requestNotificationPermissionIfNeeded();
+                    final saved = await _turnOffForDays(days);
+                    if (!mounted) return;
+                    if (saved) {
+                      AppAnalytics.lockStatusChanged(false);
+                      AppAnalytics.appLockPaused(
+                          unlockDurationMinutes: days * 24 * 60);
+                      _snack("Blocking is off for ${_daysLabel(days)}.");
+                    }
+                  },
+                ),
+                const SizedBox(height: 8),
+              ],
               ActionTile(
                 title: "Turn off until I turn it back on",
-                subtitle: "No auto re-lock",
+                subtitle: "Stays off until you turn Lock on in Settings",
                 icon: Icons.power_settings_new_rounded,
                 onTap: () async {
                   Navigator.pop(ctx);
@@ -3653,7 +3665,9 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
                         builder: (d) => AlertDialog(
                           title: const Text("Turn off indefinitely?"),
                           content: const Text(
-                            "Apps won’t be locked until you manually turn Lock ON again.",
+                            "Apps won’t be locked until you turn Lock ON again "
+                            "in Settings. A ChessUnlock notification stays up "
+                            "until you do.",
                           ),
                           actions: [
                             TextButton(
@@ -3669,6 +3683,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
                       ) ??
                       false;
                   if (!mounted || !ok) return;
+                  await _appLock.requestNotificationPermissionIfNeeded();
                   final saved = await _unlockForMinutes(null);
                   if (!mounted) return;
                   if (saved) {

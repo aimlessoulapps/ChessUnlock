@@ -17,6 +17,7 @@ object PrefBridge {
     private const val K_UNLOCK_UNTIL_MS = "unlockUntilMs"
     private const val K_INDEF_UNLOCK = "indefUnlock"
     private const val K_LOCK_ENABLED = "lockEnabled"
+    private const val K_MANUAL_LOCK_PAUSE = "manualLockPause"
     private const val K_OPEN_PUZZLE_REQUESTED = "openPuzzleRequested"
     private const val K_OPEN_PAYWALL_REQUESTED = "openPaywallRequested"
     private const val K_PREMIUM_ACTIVE = "premiumActive"
@@ -104,11 +105,28 @@ object PrefBridge {
             .putBoolean(K_LOCK_ENABLED, lockEnabled)
             .putBoolean(K_INDEF_UNLOCK, indefUnlock)
             .putLong(K_UNLOCK_UNTIL_MS, unlockUntilMs)
+            .putBoolean(K_MANUAL_LOCK_PAUSE, manualLockPause)
             .putBoolean(K_PREMIUM_ACTIVE, premiumActive)
             .putString(K_EMERGENCY_UNLOCK_DAY_KEY, usage.dayKey)
             .putInt(K_EMERGENCY_UNLOCK_COUNT, usage.count)
             .putInt(K_EMERGENCY_UNLOCK_DAILY_LIMIT, usage.limit)
             .apply()
+        BlockingOffNotification.sync(ctx)
+    }
+
+    /**
+     * When the user has turned blocking off from Settings (not a puzzle break
+     * or an emergency unlock): 0 for "until I turn it back on", otherwise the
+     * time it comes back on. Null when blocking isn't turned off.
+     */
+    fun blockingTurnedOffUntilMs(ctx: Context): Long? {
+        if (!hasWatcherState(ctx)) return null
+        val prefs = watcherPrefs(ctx)
+        if (!prefs.getBoolean(K_MANUAL_LOCK_PAUSE, false)) return null
+        if (prefs.getBoolean(K_LOCK_ENABLED, true)) return null
+        if (prefs.getBoolean(K_INDEF_UNLOCK, false)) return 0L
+        val until = prefs.getLong(K_UNLOCK_UNTIL_MS, 0L)
+        return if (until > System.currentTimeMillis()) until else null
     }
 
     fun requestOpenPuzzle(ctx: Context) {
