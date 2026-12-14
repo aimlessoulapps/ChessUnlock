@@ -1300,10 +1300,12 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
 
     setState(() {
       _loadingPuzzle = false;
-      _loadError =
-          "Could not load a puzzle. Check your connection and try again.";
+      _loadError = "Couldn't load a new puzzle. Check your internet "
+          "connection and try again. Need an app right now? Use emergency "
+          "unlock on Home.";
 
-      if (!hadPuzzleAlready) {
+      // Never leave an already-solved puzzle up as if it were a new one.
+      if (!hadPuzzleAlready || _solved) {
         _puzzle = null;
         _engine = null;
         _solved = false;
@@ -1556,6 +1558,16 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     _setBoardFen(_positionFen);
   }
 
+  /// After an unlock the user is leaving the puzzle, so don't use up a
+  /// puzzle now; load one when they next open the Puzzle tab.
+  void _loadPuzzleNowOrOnNextOpen(String reason) {
+    if (_tab == 1) {
+      _queuePuzzleRefresh(reason);
+    } else {
+      _prepareFreshPuzzleOnNextOpen();
+    }
+  }
+
   void _prepareFreshPuzzleOnNextOpen() {
     _needsFreshPuzzleOnNextOpen = true;
     if (_solved) {
@@ -1646,7 +1658,14 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     }
 
     if (resetPuzzle) {
-      _queuePuzzleRefresh("relock");
+      // Keep an unsolved puzzle that's already up; only fetch when needed.
+      if (_puzzle == null || _solved) {
+        if (_tab == 1) {
+          _queuePuzzleRefresh("relock");
+        } else {
+          _prepareFreshPuzzleOnNextOpen();
+        }
+      }
     }
     if (mounted) setState(() {});
     return saved;
@@ -1742,7 +1761,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     _emergencyUnlock.completeUse();
 
     _resetSolvedUnlockFlow();
-    _queuePuzzleRefresh("unlock");
+    _loadPuzzleNowOrOnNextOpen("unlock");
     if (mounted) setState(() {});
     return saved;
   }
@@ -1770,7 +1789,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
       });
       if (revision != _lockStateRevision) return false;
       _resetSolvedUnlockFlow();
-      _queuePuzzleRefresh("unlock24h");
+      _loadPuzzleNowOrOnNextOpen("unlock24h");
       if (mounted) setState(() {});
       return true;
     } catch (_) {
@@ -3738,6 +3757,8 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
               puzzle: _puzzle,
               loading: _loadingPuzzle,
               loadError: _loadError,
+              onRetry: () => _queuePuzzleRefresh(
+                  _extraPuzzleMode ? "extra" : "retry"),
               sideToMoveLabel: _sideToMoveLabel,
               solved: _solved,
               canUnlockApps: _canUnlockApps,

@@ -67,4 +67,60 @@ void main() {
     expect(result, isNull);
     expect(requests, 1);
   });
+
+  group('never re-serves a used puzzle', () {
+    Map<String, Object> savedPuzzle(String id) => {
+          'id': id,
+          'fen': startingFen,
+          'solutionUci': ['e2e4', 'e7e5', 'g1f3'],
+        };
+
+    test('solved puzzle is not served again when offline', () async {
+      SharedPreferences.setMockInitialValues({
+        'queue.normal': jsonEncode([savedPuzzle('only')]),
+      });
+      final prefs = SharedPreferences.getInstance();
+      final service = PuzzleQueueService(prefs,
+          difficultyOptions: ['normal'], queueRefillWhenBelow: 0);
+      await service.loadFromPrefs();
+      final offline = MockClient((_) async => http.Response('down', 403));
+      final first = await http.runWithClient(
+          () => service.nextPuzzle('normal'), () => offline);
+      expect(first?.id, 'only');
+      final second = await http.runWithClient(
+          () => service.nextPuzzle('normal'), () => offline);
+      expect(second, isNull);
+
+      // Also after the app restarts.
+      final restarted = PuzzleQueueService(prefs,
+          difficultyOptions: ['normal'], queueRefillWhenBelow: 0);
+      await restarted.loadFromPrefs();
+      final afterRestart = await http.runWithClient(
+          () => restarted.nextPuzzle('normal'), () => offline);
+      expect(afterRestart, isNull);
+    });
+
+    test('a puzzle id already served is not served from the network',
+        () async {
+      SharedPreferences.setMockInitialValues({
+        'seen.normal': ['ply'],
+      });
+      final service = PuzzleQueueService(SharedPreferences.getInstance(),
+          difficultyOptions: ['normal'], queueRefillWhenBelow: 0);
+      await service.loadFromPrefs();
+      final result = await http.runWithClient(
+          () => service.nextPuzzle('normal'),
+          () => MockClient((_) async => http.Response(
+              jsonEncode({
+                'puzzle': {
+                  'id': 'ply',
+                  'initialPly': 1,
+                  'solution': ['e7e5']
+                },
+                'game': {'pgn': 'e4 e5'},
+              }),
+              200)));
+      expect(result, isNull);
+    });
+  });
 }

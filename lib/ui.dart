@@ -1381,6 +1381,7 @@ class PuzzleTab extends StatelessWidget {
   final ChessPuzzle? puzzle;
   final bool loading;
   final String? loadError;
+  final VoidCallback? onRetry;
 
   final String sideToMoveLabel;
   final bool solved;
@@ -1412,6 +1413,7 @@ class PuzzleTab extends StatelessWidget {
     required this.puzzle,
     required this.loading,
     required this.loadError,
+    this.onRetry,
     required this.sideToMoveLabel,
     required this.solved,
     required this.canUnlockApps,
@@ -1449,7 +1451,20 @@ class PuzzleTab extends StatelessWidget {
           if (loadError != null)
             Padding(
               padding: const EdgeInsets.only(top: 6),
-              child: Text(loadError!, style: TextStyle(color: cs.error)),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: Text(loadError!, style: TextStyle(color: cs.error)),
+                  ),
+                  if (onRetry != null && !loading)
+                    TextButton(
+                      key: const ValueKey("puzzleRetryButton"),
+                      onPressed: onRetry,
+                      child: const Text("Retry"),
+                    ),
+                ],
+              ),
             ),
           const SizedBox(height: 6),
           Expanded(

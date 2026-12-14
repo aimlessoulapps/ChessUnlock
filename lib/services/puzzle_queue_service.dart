@@ -19,7 +19,7 @@ class PuzzleQueueService {
     required List<String> difficultyOptions,
     this.queueTarget = 10,
     this.queueRefillWhenBelow = 3,
-    this.seenCap = 80,
+    this.seenCap = 200,
   })  : difficultyOptions = List.unmodifiable(difficultyOptions),
         _queueByDiff = {
           for (final d in difficultyOptions) d: <ChessPuzzle>[],
@@ -76,6 +76,10 @@ class PuzzleQueueService {
     }
   }
 
+  /// Returns an unseen puzzle: from the stored offline buffer first, then
+  /// from Lichess. Returns null when neither has one (for example offline
+  /// with an empty buffer). It never re-serves a puzzle that was already
+  /// served, including the one the user just solved.
   Future<ChessPuzzle?> nextPuzzle(String diff) async {
     final q = _queueByDiff[diff] ??= <ChessPuzzle>[];
     if (q.isNotEmpty) {
@@ -84,14 +88,14 @@ class PuzzleQueueService {
       return next;
     }
 
-    final cached = await _loadLastPuzzleForDiff(diff);
-    if (cached != null) {
-      _maybeKickRefill(diff);
-      return cached;
-    }
-
     final fetched = await _fetchOneWithRetry(diff);
     if (fetched != null) {
+      final seen = _seenIdsByDiff[diff] ??= LinkedHashSet<String>();
+      if (seen.contains(fetched.id)) {
+        // Lichess served one we already used; let the refill find another.
+        _maybeKickRefill(diff);
+        return null;
+      }
       await _cacheLastPuzzleForDiff(diff, fetched);
       _markSeen(diff, fetched.id);
       await _persistSeen(diff);
@@ -229,23 +233,6 @@ class PuzzleQueueService {
     final prefs = await _prefsFuture;
     await prefs.setString(
         _lastPuzzleKey(diff), jsonEncode(_puzzleToMap(puzzle)));
-  }
-
-  Future<ChessPuzzle?> _loadLastPuzzleForDiff(String diff) async {
-    try {
-      final prefs = await _prefsFuture;
-      final raw = prefs.getString(_lastPuzzleKey(diff));
-      if (raw == null || raw.trim().isEmpty) return null;
-      final m = jsonDecode(raw);
-      if (m is Map) {
-        return _puzzleFromMap(
-          Map<String, dynamic>.from(m),
-        );
-      }
-      return null;
-    } catch (_) {
-      return null;
-    }
   }
 
   void _markSeen(String diff, String id) {
