@@ -88,7 +88,8 @@ class PuzzleQueueService {
       return next;
     }
 
-    final fetched = await _fetchOneWithRetry(diff);
+    // The user is waiting, so use a short timeout and fail fast.
+    final fetched = await _fetchOneWithRetry(diff, interactive: true);
     if (fetched != null) {
       final seen = _seenIdsByDiff[diff] ??= LinkedHashSet<String>();
       if (seen.contains(fetched.id)) {
@@ -255,7 +256,14 @@ class PuzzleQueueService {
     return Duration(seconds: s, milliseconds: jitterMs);
   }
 
-  Future<ChessPuzzle?> _fetchOnePuzzleFromLichess(String diff) async {
+  /// Timeout for a puzzle the user is waiting for right now.
+  static const interactiveTimeout = Duration(seconds: 8);
+  static const backgroundTimeout = Duration(seconds: 15);
+
+  Future<ChessPuzzle?> _fetchOnePuzzleFromLichess(
+    String diff, {
+    Duration timeout = backgroundTimeout,
+  }) async {
     final uri = Uri.parse("https://lichess.org/api/puzzle/next")
         .replace(queryParameters: {"difficulty": diff});
 
@@ -265,7 +273,7 @@ class PuzzleQueueService {
         "Accept": "application/json",
         "User-Agent": "ChessUnlock/1.0",
       },
-    ).timeout(const Duration(seconds: 15));
+    ).timeout(timeout);
 
     if (res.statusCode != 200) {
       throw HttpException("HTTP ${res.statusCode}", uri: uri);
@@ -311,34 +319,48 @@ class PuzzleQueueService {
     );
   }
 
-  Future<ChessPuzzle?> _fetchOneWithRetry(String diff) async {
-    for (int attempt = 0; attempt < 4; attempt++) {
+  Future<ChessPuzzle?> _fetchOneWithRetry(
+    String diff, {
+    bool interactive = false,
+  }) async {
+    // Interactive: one retry at most, short timeout, no 60 s rate-limit wait,
+    // so the user sees an error with Retry within about 20 seconds.
+    final maxAttempts = interactive ? 2 : 4;
+    final lastAttempt = maxAttempts - 1;
+    final timeout = interactive ? interactiveTimeout : backgroundTimeout;
+    for (int attempt = 0; attempt < maxAttempts; attempt++) {
       try {
-        return await _fetchOnePuzzleFromLichess(diff);
+        return await _fetchOnePuzzleFromLichess(diff, timeout: timeout);
       } on HttpException catch (e) {
         final msg = e.message;
         final m = RegExp(r"HTTP\s+(\d+)").firstMatch(msg);
         final code = m != null ? int.tryParse(m.group(1) ?? "") : null;
 
-        if (code != null && _shouldRetryStatus(code) && attempt < 3) {
+        if (interactive && code == 429) break;
+        if (code != null && _shouldRetryStatus(code) && attempt < lastAttempt) {
           await Future.delayed(_retryDelay(attempt, code));
           continue;
         }
         break;
       } on TimeoutException {
-        if (attempt < 3) {
+        if (attempt < lastAttempt) {
           await Future.delayed(_retryDelay(attempt, null));
           continue;
         }
         break;
       } on SocketException {
-        if (attempt < 3) {
+        if (attempt < lastAttempt) {
           await Future.delayed(_retryDelay(attempt, null));
           continue;
         }
         break;
+      } on FormatException {
+        // Bad data won't fix itself on a retry.
+        break;
+      } on TypeError {
+        break;
       } catch (_) {
-        if (attempt < 3) {
+        if (attempt < lastAttempt) {
           await Future.delayed(_retryDelay(attempt, null));
           continue;
         }

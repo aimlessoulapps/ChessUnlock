@@ -123,4 +123,33 @@ void main() {
       expect(result, isNull);
     });
   });
+
+  group('first interactive load fails fast', () {
+    Future<int> requestsFor(http.Response response) async {
+      SharedPreferences.setMockInitialValues({});
+      final service = PuzzleQueueService(SharedPreferences.getInstance(),
+          difficultyOptions: ['normal'], queueRefillWhenBelow: 0);
+      var requests = 0;
+      final result = await http.runWithClient(
+          () => service.nextPuzzle('normal'),
+          () => MockClient((_) async {
+                requests++;
+                return response;
+              }));
+      expect(result, isNull);
+      return requests;
+    }
+
+    test('rate limit does not wait 60 seconds', () async {
+      expect(await requestsFor(http.Response('slow down', 429)), 1);
+    });
+
+    test('malformed JSON is not retried', () async {
+      expect(await requestsFor(http.Response('{not json', 200)), 1);
+    });
+
+    test('missing fields are not retried', () async {
+      expect(await requestsFor(http.Response(jsonEncode({}), 200)), 1);
+    });
+  });
 }
