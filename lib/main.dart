@@ -16,6 +16,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'firebase_options.dart';
 import 'legal_links.dart';
 import 'services/app_lock/app_lock_service.dart';
+import 'services/app_lock/blocking_paused.dart';
 import 'services/analytics_service.dart';
 import 'services/crashlytics_service.dart';
 import 'services/emergency_unlock_service.dart';
@@ -763,6 +764,10 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
   }) async {
     final summary = await _appLock.getSelectionSummary();
     if (!mounted) return summary;
+    if (summary == null && _appLock.usesNativeAppPicker) {
+      // A failed read on iOS isn't "no apps chosen"; keep what we last knew.
+      return null;
+    }
 
     if (_sameSelectionSummary(_appLockSelectionSummary, summary)) {
       return summary;
@@ -1360,11 +1365,13 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
 
   int _lockStateRevision = 0;
   bool _watcherStartFailed = false;
+  AppLockPermissionIssue? _blockingPausedIssue;
   Future<void> _nativeLockTail = Future<void>.value();
 
   Future<void> _startAppLockEnforcement() async {
     try {
       await _appLock.startEnforcement();
+      _setBlockingPausedIssue(null);
       if (mounted && _watcherStartFailed) {
         setState(() => _watcherStartFailed = false);
       }
@@ -1380,6 +1387,30 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     await _appLock.stopEnforcement();
     if (mounted && _watcherStartFailed) {
       setState(() => _watcherStartFailed = false);
+    }
+  }
+
+  void _setBlockingPausedIssue(AppLockPermissionIssue? issue) {
+    if (!mounted || _blockingPausedIssue == issue) return;
+    setState(() => _blockingPausedIssue = issue);
+  }
+
+  Future<void> _fixBlockingPausedIssue() async {
+    switch (_blockingPausedIssue) {
+      case AppLockPermissionIssue.usageAccessRequired:
+        await _appLock.openUsageAccessSettings();
+        break;
+      case AppLockPermissionIssue.overlayPermissionRequired:
+        await _appLock.openOverlaySettings();
+        break;
+      case AppLockPermissionIssue.screenTimeAuthorizationRequired:
+        await _appLock.requestInitialPermissionSetup();
+        _queueAppLockReconciliation();
+        break;
+      case AppLockPermissionIssue.none:
+      case AppLockPermissionIssue.unsupported:
+      case null:
+        break;
     }
   }
 
@@ -1401,11 +1432,19 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     if (!isCurrent()) return;
 
     final selectionSummary = await _refreshAppLockSelectionSummary();
+    if (!isCurrent()) return;
+    if (_appLock.usesNativeAppPicker && selectionSummary == null) {
+      // iOS couldn't read the Screen Time selection right now. That says
+      // nothing about whether apps are chosen, so leave the shields as they
+      // are instead of clearing them; the next check will try again.
+      return;
+    }
     final hasConfiguredLocks = selectionSummary?.hasSelection ??
         await _appLock.hasConfiguredLocks(_lockedPackages);
 
     if (!isCurrent()) return;
     if (!hasConfiguredLocks) {
+      _setBlockingPausedIssue(null);
       await _stopAppLockEnforcement();
       return;
     }
@@ -1423,6 +1462,10 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
       requiresOverlay: _lockEnabled,
     );
     if (!mounted || !isCurrent()) return;
+
+    _setBlockingPausedIssue(
+      _lockEnabled && !permissionStatus.isReady ? permissionStatus.issue : null,
+    );
 
     if (permissionStatus.issue == AppLockPermissionIssue.usageAccessRequired) {
       await showDialog<void>(
@@ -3839,7 +3882,18 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
       bottomNavigationBar: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (_watcherStartFailed)
+          if (blockingPausedMessage(_blockingPausedIssue) != null)
+            MaterialBanner(
+              key: const ValueKey('blockingPausedBanner'),
+              content: Text(blockingPausedMessage(_blockingPausedIssue)!),
+              actions: [
+                TextButton(
+                  onPressed: _fixBlockingPausedIssue,
+                  child: const Text('Fix'),
+                ),
+              ],
+            )
+          else if (_watcherStartFailed)
             MaterialBanner(
               content: const Text(
                 'App locking is not running. Keep ChessUnlock open and tap Retry.',
