@@ -36,9 +36,12 @@ class EmergencyUnlockService extends ChangeNotifier {
     if (useAndroidQuota) {
       final usage = await _channel
           .invokeMapMethod<String, dynamic>('getEmergencyUnlockUsage');
-      if (usage != null) {
-        final nextDay = usage['dayKey'] as String;
-        final nextCount = (usage['count'] as num).toInt().clamp(0, 3);
+      final rawDay = usage?['dayKey'];
+      final rawCount = usage?['count'];
+      // Ignore a malformed answer instead of throwing; fall back to prefs.
+      if (rawDay is String && rawCount is num) {
+        final nextDay = rawDay;
+        final nextCount = rawCount.toInt().clamp(0, 3);
         final changed = _dayKey != nextDay || _usedToday != nextCount;
         _dayKey = nextDay;
         _usedToday = nextCount;

@@ -1,4 +1,5 @@
 import 'package:chessUnlock/services/emergency_unlock_service.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -77,6 +78,28 @@ void main() {
     await service.recordUseIfAvailable(refundable: true);
     now = DateTime(2026, 11, 6);
     await service.refundFailedUse();
+    expect(service.usedToday, 0);
+  });
+
+  test('malformed Android usage answer falls back to saved usage', () async {
+    SharedPreferences.setMockInitialValues({});
+    const channel = MethodChannel('chesslock/system');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'getEmergencyUnlockUsage') {
+        return <String, dynamic>{'dayKey': null, 'count': 'x'};
+      }
+      return null;
+    });
+    addTearDown(() => TestDefaultBinaryMessengerBinding
+        .instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, null));
+    final service = EmergencyUnlockService(SharedPreferences.getInstance(),
+        isPremium: () => false,
+        useAndroidQuota: true,
+        now: () => DateTime(2026, 12, 14));
+    addTearDown(service.dispose);
+    await service.refreshUsage();
     expect(service.usedToday, 0);
   });
 }

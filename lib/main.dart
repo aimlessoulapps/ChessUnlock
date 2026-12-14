@@ -529,7 +529,10 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
       if (!mounted) return;
       _queueExpirySync();
       if ((_ticker?.tick ?? 0) % 30 == 0) {
-        unawaited(_emergencyUnlock.refreshUsage());
+        // A failed background refresh just keeps the last known count.
+        unawaited(_emergencyUnlock
+            .refreshUsage()
+            .catchError((Object _, StackTrace __) {}));
       }
       if (_shouldRebuildForTicker()) {
         setState(() {});
