@@ -413,6 +413,9 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
 
   // Shared prefs keys
   static const _kDifficulty = "puzzleDifficulty";
+  // A solved puzzle's unlock survives the app being closed, for a short time.
+  static const _kSolvedUnlockUntilMs = "unlock.solvedPendingUntilMs";
+  static const _solvedUnlockKeepFor = Duration(minutes: 10);
   static const _kOnboardingComplete = "onboardingComplete";
   static const _kOnboardingAnswers = "onboardingAnswers.v1";
   static const _kLockedAppIconCache = "lockedAppIconCache.v1";
@@ -1210,6 +1213,13 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
       _difficulty = savedDiff;
     }
 
+    final solvedUntil = prefs.getInt(_kSolvedUnlockUntilMs) ?? 0;
+    if (solvedUntil > DateTime.now().millisecondsSinceEpoch) {
+      _unlockAvailable = true;
+    } else if (solvedUntil != 0) {
+      unawaited(prefs.remove(_kSolvedUnlockUntilMs));
+    }
+
     final stats = await _statsRepository.load();
     _statSolved = stats.solved;
     _statBestRating = stats.bestRating;
@@ -1588,7 +1598,24 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     _queuePuzzleRefresh(_extraPuzzleMode ? "extra" : "freshopen");
   }
 
+  Future<void> _saveSolvedUnlockPending(bool pending) async {
+    try {
+      final prefs = await _prefsFuture;
+      if (pending) {
+        await prefs.setInt(
+          _kSolvedUnlockUntilMs,
+          DateTime.now().add(_solvedUnlockKeepFor).millisecondsSinceEpoch,
+        );
+      } else {
+        await prefs.remove(_kSolvedUnlockUntilMs);
+      }
+    } catch (_) {
+      // Best effort: losing this only means solving one more puzzle.
+    }
+  }
+
   void _resetSolvedUnlockFlow() {
+    if (_unlockAvailable) unawaited(_saveSolvedUnlockPending(false));
     _unlockAvailable = false;
     _extraPuzzleMode = false;
     _puzzleSolvedChoiceShown = false;
@@ -2062,6 +2089,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     final wasSolved = _solved;
     _solved = true;
     _unlockAvailable = true;
+    unawaited(_saveSolvedUnlockPending(true));
     _resetPremiumPuzzleActionState(notify: false);
     if (!wasSolved) {
       if (_extraPuzzleMode) {
