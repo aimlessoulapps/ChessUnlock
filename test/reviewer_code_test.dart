@@ -50,7 +50,8 @@ void main() {
         greaterThan(DateTime.now().millisecondsSinceEpoch));
     final emergency = EmergencyUnlockService(SharedPreferences.getInstance(),
         isPremium: () => access.isPremium);
-    expect(emergency.dailyLimit, 3);
+    expect(emergency.dailyLimit, 5);
+    expect(emergency.unlockMinutes, 3);
     access.dispose();
     client.refreshError = Exception('offline');
     access =
@@ -60,7 +61,8 @@ void main() {
     expect(access.isPremium, isTrue);
     await access.disableLocalOverride();
     expect(access.isPremium, isFalse);
-    expect(emergency.dailyLimit, 1);
+    expect(emergency.dailyLimit, 3);
+    expect(emergency.unlockMinutes, 1);
     expect(access.premiumValidUntilMs, 0);
     access.dispose();
     access =

@@ -25,6 +25,7 @@ import 'services/ad_consent_service.dart';
 import 'services/ad_units.dart';
 import 'services/practice_interstitial.dart';
 import 'services/native_ad_cache.dart';
+import 'services/level_service.dart';
 import 'services/lock_state_controller.dart';
 import 'services/premium_access_service.dart';
 import 'services/puzzle_queue_service.dart';
@@ -420,8 +421,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     "harder",
     "hardest",
   ];
-  static const String _defaultDifficulty = "normal";
-  String _difficulty = _defaultDifficulty;
+  late final LevelService _levelService = LevelService(_prefsFuture);
 
   // Shared prefs keys
   static const _kDifficulty = "puzzleDifficulty";
@@ -527,7 +527,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
         allowed: () =>
             mounted &&
             _premiumStatusReady &&
-            !_isPremium &&
+            !_adFree &&
             AdConsentService.instance.canRequestAds);
     AdConsentService.instance.addListener(_onAdConsentChanged);
     _premiumAccess.addListener(_onPremiumStateChanged);
@@ -539,7 +539,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     _init();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      if (_premiumStatusReady && !_isPremium) _preloadRewardedAd();
+      if (_premiumStatusReady && !_adFree) _preloadRewardedAd();
       _scheduleLaunchableAppsPrefetch(reason: "startup");
     });
 
@@ -647,10 +647,12 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
 
   bool _premiumStatusReady = false;
   bool get _isPremium => _premiumAccess.isPremium;
-  // Free users play at the default difficulty, but the saved choice is never
-  // overwritten, so it comes back as soon as Premium is active again.
+  // Lite has Premium features but keeps ads, so ad checks use this.
+  bool get _adFree => _premiumAccess.isAdFree;
+  // Everyone plays at their automatic level. A level picked by hand counts
+  // only while Premium is active, and is kept for when Premium comes back.
   String get _effectiveDifficulty =>
-      _isPremium ? _difficulty : _defaultDifficulty;
+      _levelService.difficultyFor(premium: _isPremium);
 
   Future<void> _refreshPremiumAndEmergencyState() async {
     await _premiumAccess.refreshPremiumStatus();
@@ -663,13 +665,14 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
   }
 
   bool _lastPremiumState = false;
+  bool _lastAdFreeState = false;
   int _lastPremiumValidUntilMs = 0;
 
   void _onPremiumStateChanged() {
     if (!mounted) return;
     _practiceInterstitial.sync();
     final validUntil = _premiumAccess.premiumValidUntilMs;
-    if (_lastPremiumState == _isPremium) {
+    if (_lastPremiumState == _isPremium && _lastAdFreeState == _adFree) {
       if (_lastPremiumValidUntilMs != validUntil) {
         _lastPremiumValidUntilMs = validUntil;
         _queueAppLockReconciliation();
@@ -678,9 +681,10 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     }
     _lastPremiumValidUntilMs = validUntil;
     _lastPremiumState = _isPremium;
+    _lastAdFreeState = _adFree;
     unawaited(_premiumAccess.loadUnlockMinutes());
     _resetPremiumPuzzleActionState(notify: false);
-    if (_isPremium) {
+    if (_adFree) {
       _disposeRewardedAd();
     } else {
       _preloadRewardedAd();
@@ -694,7 +698,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     _practiceInterstitial.sync();
     if (AdConsentService.instance.canRequestAds &&
         _premiumStatusReady &&
-        !_isPremium) {
+        !_adFree) {
       _preloadRewardedAd();
     } else {
       _disposeRewardedAd();
@@ -771,7 +775,13 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     answers[key] = answer;
     await prefs.setString(_kOnboardingAnswers, jsonEncode(answers));
 
-    if (key == "source" ||
+    if (key == "level") {
+      // The first puzzles start from this answer (placement).
+      await _levelService.startPlacement(answer);
+    }
+
+    if (key == "level" ||
+        key == "source" ||
         key == "distraction" ||
         key == "goal" ||
         key == "strictness") {
@@ -1330,10 +1340,9 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     _restoreCachedLockedAppIconsInBackground();
     final prefs = await _prefsFuture;
 
-    final savedDiff = prefs.getString(_kDifficulty);
-    if (savedDiff != null && _difficultyOptions.contains(savedDiff)) {
-      _difficulty = savedDiff;
-    }
+    // Before levels moved on their own, Premium players picked one by hand.
+    // Keep that pick.
+    await _levelService.load(legacyDifficulty: prefs.getString(_kDifficulty));
 
     final solvedUntil = prefs.getInt(_kSolvedUnlockUntilMs) ?? 0;
     if (solvedUntil > DateTime.now().millisecondsSinceEpoch) {
@@ -1354,11 +1363,6 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
 
   Future<void> _saveUnlockState() => _lockState.saveUnlockState();
 
-  Future<void> _saveDifficulty() async {
-    final prefs = await _prefsFuture;
-    await prefs.setString(_kDifficulty, _difficulty);
-  }
-
   Future<void> _saveLockedPackages() => _lockState.saveLockedPackages();
 
   Future<void> _saveLockEnabledPersist() => _lockState.saveLockEnabled();
@@ -1378,6 +1382,23 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
   // =========================
   int _puzzleLoadGeneration = 0;
 
+  Future<ChessPuzzle?> _nextPuzzleFor(String diff) async {
+    if (diff != LevelService.beginner) return _puzzleQueue.nextPuzzle(diff);
+    final minRating = _levelService.beginnerMinRating;
+    final next = await _puzzleQueue.nextBeginnerPuzzle(minRating: minRating);
+    if (next != null) return next;
+    if (await _puzzleQueue.beginnerPuzzlesLeft(minRating: minRating) == 0) {
+      // Used every Beginner puzzle at this rating: move up for good.
+      await _levelService.beginnerPoolExhausted();
+      AppAnalytics.puzzleLevelChanged(
+        level: _levelService.level,
+        reason: "beginner_list_used",
+      );
+    }
+    // Offline with nothing stored: try Lichess's easiest level once.
+    return _puzzleQueue.nextPuzzle("easiest");
+  }
+
   Future<void> _showNextPuzzleForCurrentDifficulty(
       {required String reason}) async {
     if (!mounted) return;
@@ -1394,7 +1415,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
 
     ChessPuzzle? next;
     try {
-      next = await _puzzleQueue.nextPuzzle(diff);
+      next = await _nextPuzzleFor(diff);
     } catch (_) {
       // Follow the normal retry UI path, including clearing the loading state.
     }
@@ -1878,7 +1899,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     if (!mounted) return false;
     if (minutes != null &&
         !(emergency
-            ? minutes == EmergencyUnlockService.unlockMinutes
+            ? minutes == _emergencyUnlock.unlockMinutes
             : _premiumAccess.canUnlockForMinutes(minutes))) {
       if (!emergency &&
           PremiumAccessService.unlockMinuteOptions.contains(minutes)) {
@@ -1953,14 +1974,17 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     return saved;
   }
 
-  Future<bool> _unlockFor24h() async {
+  /// Turns blocking off for [days] days. A notification stays up while it
+  /// is off (Android: one that comes back if swiped; iPhone: reminders).
+  Future<bool> _turnOffForDays(int days) async {
     if (_unlockInFlight) return false;
     _unlockInFlight = true;
     final revision = ++_lockStateRevision;
+    final duration = Duration(days: days);
     try {
       _manualLockPause = true;
       _indefiniteUnlock = false;
-      _unlockedUntil = DateTime.now().add(const Duration(hours: 24));
+      _unlockedUntil = DateTime.now().add(duration);
       _lockEnabled = false;
       if (mounted) setState(() {});
 
@@ -1971,12 +1995,12 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
         if (revision != _lockStateRevision) {
           throw StateError("Unlock superseded");
         }
-        await _appLock.unlockFor(const Duration(hours: 24),
+        await _appLock.unlockFor(duration,
             unlockUntilMs: _unlockedUntil?.millisecondsSinceEpoch);
       });
       if (revision != _lockStateRevision) return false;
       _resetSolvedUnlockFlow();
-      _loadPuzzleNowOrOnNextOpen("unlock24h");
+      _loadPuzzleNowOrOnNextOpen("turn_off_${days}d");
       if (mounted) setState(() {});
       return true;
     } catch (_) {
@@ -2026,7 +2050,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
       _needsFreshPuzzleOnNextOpen = false;
     }
 
-    if (!_isPremium) _preloadRewardedAd();
+    if (!_adFree) _preloadRewardedAd();
 
     setState(() {});
   }
@@ -2233,6 +2257,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     final update =
         StatsRepository.applyResult(_statsSnapshot, _puzzleResults, result);
     if (!update.counted) return;
+    unawaited(_recordLevelResult(result));
     _statSolved = update.stats.solved;
     _statBestRating = update.stats.bestRating;
     _statFirstTry = update.stats.firstTry;
@@ -2243,6 +2268,26 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
         if (mounted) _snack("Couldn't save stats.");
       }),
     );
+  }
+
+  Future<void> _recordLevelResult(PuzzleResult result) async {
+    final wasPlacing = _levelService.placing;
+    final changed = await _levelService.recordResult(
+      rating: result.rating,
+      clean: result.firstTry && !result.skipped,
+    );
+    if (wasPlacing && !_levelService.placing) {
+      AppAnalytics.puzzleLevelChanged(
+        level: _levelService.level,
+        reason: "placement_done",
+      );
+    } else if (changed) {
+      AppAnalytics.puzzleLevelChanged(
+        level: _levelService.level,
+        reason: wasPlacing ? "placement_step" : "auto",
+      );
+    }
+    if (changed && mounted) setState(() {});
   }
 
   void _markPuzzleSolved(ChessPuzzle puzzle, {required bool recordStats}) {
@@ -2422,7 +2467,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
           defaultTargetPlatform == TargetPlatform.iOS);
 
   Duration _premiumPuzzleActionRemaining(_RewardedPuzzleAction action) {
-    if (!_isPremium || !_premiumPuzzleActionWaiting(action)) {
+    if (!_adFree || !_premiumPuzzleActionWaiting(action)) {
       return Duration.zero;
     }
     final readyAt = switch (action) {
@@ -2471,7 +2516,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
   }
 
   String _puzzleActionStatusLabel(_RewardedPuzzleAction action) {
-    if (!_isPremium) {
+    if (!_adFree) {
       return _rewardedPuzzleActionAvailable ? "(with ad)" : "Please wait";
     }
     if (!_rewardedPuzzleActionAvailable) return "Please wait";
@@ -2597,7 +2642,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
   Future<void> _onHintPressed() async {
     if (!_hintAvailable) return;
     AppAnalytics.hintButtonTapped();
-    if (_isPremium) {
+    if (_adFree) {
       if (!_usePremiumPuzzleActionIfReady(_RewardedPuzzleAction.hint)) {
         return;
       }
@@ -2618,7 +2663,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
   Future<void> _onSkipPressed() async {
     if (!_skipAvailable) return;
     AppAnalytics.skipButtonTapped();
-    if (_isPremium) {
+    if (_adFree) {
       if (!_usePremiumPuzzleActionIfReady(_RewardedPuzzleAction.skip)) {
         return;
       }
@@ -2847,7 +2892,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     if (!_premiumStatusReady || !AdConsentService.instance.canRequestAds) {
       return Future.value(null);
     }
-    if (_isPremium) {
+    if (_adFree) {
       _debugRewarded("rewarded load skipped; premium mode active");
       return Future.value(null);
     }
@@ -2914,7 +2959,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
       rewardedAdLoadCallback: RewardedAdLoadCallback(
         onAdLoaded: (ad) {
           if (!mounted ||
-              _isPremium ||
+              _adFree ||
               !AdConsentService.instance.canRequestAds) {
             _rewardedAdLoadFuture = null;
             ad.dispose();
@@ -2960,7 +3005,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
   }
 
   void _preloadRewardedAd() {
-    if (_isPremium) {
+    if (_adFree) {
       _disposeRewardedAd();
       return;
     }
@@ -2991,11 +3036,11 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     required _RewardedPuzzleAction action,
     required VoidCallback onRewardEarned,
   }) async {
-    if (_isPremium || !AdConsentService.instance.canRequestAds) {
+    if (_adFree || !AdConsentService.instance.canRequestAds) {
       return _RewardedAdResult.unavailable;
     }
     final ad = _rewardedAd ?? await _loadRewardedAd(reason: "show");
-    if (_isPremium || !AdConsentService.instance.canRequestAds) {
+    if (_adFree || !AdConsentService.instance.canRequestAds) {
       ad?.dispose();
       _rewardedAd = null;
       return _RewardedAdResult.unavailable;
@@ -3329,16 +3374,14 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     try {
       await _refreshPremiumAndEmergencyState();
       await _syncLockStateToStorageAndWatcher(includeUnlockState: false);
-      final saved = await _unlockForMinutes(
-        EmergencyUnlockService.unlockMinutes,
-        emergency: true,
-      );
+      final minutes = _emergencyUnlock.unlockMinutes;
+      final saved = await _unlockForMinutes(minutes, emergency: true);
       if (!mounted) return;
       if (saved) {
-        _homeEmergencyUnlockActiveUntil = DateTime.now().add(
-          const Duration(minutes: EmergencyUnlockService.unlockMinutes),
-        );
-        _snack("Emergency unlock started for 1 minute.");
+        _homeEmergencyUnlockActiveUntil =
+            DateTime.now().add(Duration(minutes: minutes));
+        _snack("Emergency unlock started for "
+            "${minutes == 1 ? "1 minute" : "$minutes minutes"}.");
       }
     } finally {
       if (mounted) {
@@ -3551,6 +3594,11 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     await _showDisableOptionsSheet();
   }
 
+  // Sawan's choice (Dec 14): 1 day, 3 days, or until turned back on.
+  static const _turnOffDayOptions = [1, 3];
+
+  static String _daysLabel(int days) => days == 1 ? "1 day" : "$days days";
+
   Future<void> _showDisableOptionsSheet() async {
     await showModalBottomSheet<void>(
       context: context,
@@ -3578,31 +3626,35 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
               ),
               const SizedBox(height: 8),
               Text(
-                "You’ll have to manually turn it back on in Settings.",
+                "A ChessUnlock notification stays up while blocking is off.",
                 style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
                       color: cs.onSurfaceVariant,
                     ),
               ),
               const SizedBox(height: 12),
-              ActionTile(
-                title: "Turn off for 24 hours",
-                subtitle: "Auto re-locks after 24h",
-                icon: Icons.schedule_rounded,
-                onTap: () async {
-                  Navigator.pop(ctx);
-                  final saved = await _unlockFor24h();
-                  if (!mounted) return;
-                  if (saved) {
-                    AppAnalytics.lockStatusChanged(false);
-                    AppAnalytics.appLockPaused(unlockDurationMinutes: 1440);
-                    _snack("Unlocked for 24 hours.");
-                  }
-                },
-              ),
-              const SizedBox(height: 8),
+              for (final days in _turnOffDayOptions) ...[
+                ActionTile(
+                  title: "Turn off for ${_daysLabel(days)}",
+                  subtitle: "Blocking comes back on by itself",
+                  icon: Icons.schedule_rounded,
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    await _appLock.requestNotificationPermissionIfNeeded();
+                    final saved = await _turnOffForDays(days);
+                    if (!mounted) return;
+                    if (saved) {
+                      AppAnalytics.lockStatusChanged(false);
+                      AppAnalytics.appLockPaused(
+                          unlockDurationMinutes: days * 24 * 60);
+                      _snack("Blocking is off for ${_daysLabel(days)}.");
+                    }
+                  },
+                ),
+                const SizedBox(height: 8),
+              ],
               ActionTile(
                 title: "Turn off until I turn it back on",
-                subtitle: "No auto re-lock",
+                subtitle: "Stays off until you turn Lock on in Settings",
                 icon: Icons.power_settings_new_rounded,
                 onTap: () async {
                   Navigator.pop(ctx);
@@ -3611,7 +3663,9 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
                         builder: (d) => AlertDialog(
                           title: const Text("Turn off indefinitely?"),
                           content: const Text(
-                            "Apps won’t be locked until you manually turn Lock ON again.",
+                            "Apps won’t be locked until you turn Lock ON again "
+                            "in Settings. A ChessUnlock notification stays up "
+                            "until you do.",
                           ),
                           actions: [
                             TextButton(
@@ -3627,6 +3681,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
                       ) ??
                       false;
                   if (!mounted || !ok) return;
+                  await _appLock.requestNotificationPermissionIfNeeded();
                   final saved = await _unlockForMinutes(null);
                   if (!mounted) return;
                   if (saved) {
@@ -3642,6 +3697,8 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
       },
     );
   }
+
+  static const _autoDifficultyChoice = "auto";
 
   Future<void> _openDifficultyPicker() async {
     if (!_isPremium) {
@@ -3676,8 +3733,20 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
                 ],
               ),
               const SizedBox(height: 8),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text("Auto"),
+                subtitle: Text(
+                  "Adjusts to how you solve. Now: "
+                  "${getDifficultyDisplayName(_levelService.level)}",
+                ),
+                trailing: _levelService.manualLevel == null
+                    ? const Icon(Icons.check_rounded)
+                    : null,
+                onTap: () => Navigator.pop(ctx, _autoDifficultyChoice),
+              ),
               ..._difficultyOptions.map((d) {
-                final isSel = d == _difficulty;
+                final isSel = d == _levelService.manualLevel;
                 return ListTile(
                   contentPadding: EdgeInsets.zero,
                   title: Text(getDifficultyDisplayName(d)),
@@ -3697,11 +3766,21 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
       await _openPremiumPaywall();
       return;
     }
-    final previousDifficulty = _difficulty;
-    setState(() => _difficulty = selected);
-    await _saveDifficulty();
-    if (selected != previousDifficulty) {
-      AppAnalytics.puzzleDifficultyChanged(selected);
+    final previousDifficulty = _effectiveDifficulty;
+    final manual = selected == _autoDifficultyChoice ? null : selected;
+    await _levelService.setManualLevel(manual);
+    if (manual == null) {
+      // Auto no longer uses the old hand-picked setting.
+      final prefs = await _prefsFuture;
+      await prefs.remove(_kDifficulty);
+    } else {
+      final prefs = await _prefsFuture;
+      await prefs.setString(_kDifficulty, manual);
+    }
+    if (!mounted) return;
+    setState(() {});
+    if (_effectiveDifficulty != previousDifficulty) {
+      AppAnalytics.puzzleDifficultyChanged(manual ?? "auto");
     }
     await _showNextPuzzleForCurrentDifficulty(reason: "difficulty");
   }
@@ -3892,14 +3971,14 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
       backgroundColor: cs.surface,
       body: SafeArea(
           child: NativeAdScope(
-        enabled: _premiumStatusReady && !_isPremium,
+        enabled: _premiumStatusReady && !_adFree,
         child: IndexedStack(
           index: _tab,
           children: [
             HomeTab(
               active: _tab == 0,
               prewarmBanner: false,
-              adsDisabled: !_premiumStatusReady || _isPremium,
+              adsDisabled: !_premiumStatusReady || _adFree,
               lockEnabled: _lockEnabled,
               indefiniteUnlock: _indefiniteUnlock,
               unlockRemaining: _unlockRemaining,
@@ -3915,6 +3994,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
               accuracyPct: _accuracyPct,
               iconsByPkg: _iconsByPkg,
               emergencyUnlockRemaining: _emergencyUnlock.remainingToday,
+              emergencyUnlockMinutes: _emergencyUnlock.unlockMinutes,
               emergencyUnlockActiveRemaining:
                   _homeEmergencyUnlockActiveRemaining,
               emergencyUnlockBusy: _homeEmergencyUnlockBusy,
@@ -3941,7 +4021,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
             PuzzleTab(
               active: _tab == 1,
               prewarmBanner: false,
-              adsDisabled: !_premiumStatusReady || _isPremium,
+              adsDisabled: !_premiumStatusReady || _adFree,
               puzzle: _puzzle,
               loading: _loadingPuzzle,
               loadError: _loadError,
@@ -3971,11 +4051,12 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
             SettingsTab(
               active: _tab == 2,
               prewarmBanner: false,
-              adsDisabled: !_premiumStatusReady || _isPremium,
+              adsDisabled: !_premiumStatusReady || _adFree,
               lockEnabled: _lockEnabled,
               indefiniteUnlock: _indefiniteUnlock,
               unlockRemaining: _unlockRemaining,
               isPremium: _isPremium,
+              isLite: _premiumAccess.hasLite,
               difficulty: _effectiveDifficulty,
               themeMode: widget.themeMode,
               onThemeModeChanged: _onThemeModeChangedFromSettings,

@@ -377,9 +377,10 @@ void main() {
       });
     }
 
-    for (final indefinite in [false, true]) {
+    for (final days in [1, 3, null]) {
+      final indefinite = days == null;
       testWidgets(
-          '$platform free Settings pause remains available indefinite=$indefinite',
+          '$platform free Settings pause remains available days=$days',
           (tester) async {
         await launch(tester, platform);
         await openWheel(tester);
@@ -389,9 +390,10 @@ void main() {
             .widget<SettingsTab>(find.byType(SettingsTab, skipOffstage: false));
         settings.onLockToggle(false);
         await pumpFrames(tester);
+        expect(find.text('Turn off for 24 hours'), findsNothing);
         await tester.tap(find.text(indefinite
             ? 'Turn off until I turn it back on'
-            : 'Turn off for 24 hours'));
+            : 'Turn off for ${days == 1 ? '1 day' : '$days days'}'));
         await pumpFrames(tester);
         if (indefinite) {
           await tester.tap(find.text('Turn off'));
@@ -404,7 +406,7 @@ void main() {
           expect(
               prefs.getInt('unlockUntilMs')! -
                   DateTime.now().millisecondsSinceEpoch,
-              closeTo(const Duration(hours: 24).inMilliseconds, 5000));
+              closeTo(Duration(days: days).inMilliseconds, 5000));
         }
         final method = platform == TargetPlatform.android
             ? 'syncWatcherState'
@@ -494,35 +496,38 @@ void main() {
 
     for (final premium in [false, true]) {
       testWidgets(
-          '$platform emergency quota and one-minute unlock premium=$premium',
+          '$platform emergency quota and unlock length premium=$premium',
           (tester) async {
         await launch(tester, platform, premium: premium);
         HomeTab home() =>
             tester.widget<HomeTab>(find.byType(HomeTab, skipOffstage: false));
-        expect(home().emergencyUnlockRemaining, premium ? 3 : 1);
+        expect(home().emergencyUnlockRemaining, premium ? 5 : 3);
+        expect(home().emergencyUnlockMinutes, premium ? 3 : 1);
+        final ms = premium ? 180000 : 60000;
         home().onEmergencyUnlock();
         await pumpFrames(tester);
         expect(find.byType(PaywallScreen), findsNothing);
-        expect(home().emergencyUnlockRemaining, premium ? 2 : 0);
+        expect(home().emergencyUnlockRemaining, premium ? 4 : 2);
         final prefs = await SharedPreferences.getInstance();
         expect(prefs.getInt('premium.emergencyUnlock.count.v1'), 1);
         expect(
             prefs.getInt('unlockUntilMs')! -
                 DateTime.now().millisecondsSinceEpoch,
-            closeTo(60000, 5000));
+            closeTo(ms, 5000));
         if (platform == TargetPlatform.iOS) {
           expect(
               calls
                   .lastWhere((c) => c.method == 'unlockFor')
                   .arguments['durationMs'],
-              60000);
+              ms);
         }
         home().onEmergencyUnlock();
         await pumpFrames(tester);
         expect(prefs.getInt('premium.emergencyUnlock.count.v1'), 1);
         client.emit(customer(premium: !premium));
         await pumpFrames(tester);
-        expect(home().emergencyUnlockRemaining, premium ? 0 : 2);
+        expect(home().emergencyUnlockRemaining, premium ? 2 : 4);
+        expect(home().emergencyUnlockMinutes, premium ? 1 : 3);
         await disposeApp(tester);
       });
     }
@@ -544,7 +549,7 @@ void main() {
           tester
               .widget<HomeTab>(find.byType(HomeTab, skipOffstage: false))
               .emergencyUnlockRemaining,
-          1);
+          3);
       await disposeApp(tester);
     });
 
@@ -681,7 +686,7 @@ void main() {
     await disposeApp(tester);
   });
 
-  testWidgets('failed iOS 24-hour pause rolls back persisted state',
+  testWidgets('failed iOS 1-day pause rolls back persisted state',
       (tester) async {
     await launch(tester, TargetPlatform.iOS);
     await openWheel(tester);
@@ -692,7 +697,7 @@ void main() {
         .onLockToggle(false);
     await pumpFrames(tester);
     failScheduling = true;
-    await tester.tap(find.text('Turn off for 24 hours'));
+    await tester.tap(find.text('Turn off for 1 day'));
     await pumpFrames(tester);
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getBool('lockEnabled'), isTrue);

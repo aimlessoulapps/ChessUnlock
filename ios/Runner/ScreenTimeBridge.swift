@@ -161,6 +161,54 @@ final class ScreenTimeBridge: NSObject {
     }
   }
 
+  // iOS can't pin a notification, so while the user has turned blocking off
+  // from Settings (1 day, 3 days or until they turn it back on) remind them
+  // every few hours until blocking is back on.
+  private static let blockingOffReminderPrefix = "chessunlock.blockingOff."
+  private static let blockingOffReminderInterval: TimeInterval = 4 * 60 * 60
+  private static let blockingOffReminderMax = 18
+
+  private func scheduleBlockingOffReminders(turnedOff: Bool, indefinite: Bool, untilMs: Int64) {
+    let center = UNUserNotificationCenter.current()
+    center.getPendingNotificationRequests { requests in
+      let old = requests.map(\.identifier)
+        .filter { $0.hasPrefix(Self.blockingOffReminderPrefix) }
+      center.removePendingNotificationRequests(withIdentifiers: old)
+      center.removeDeliveredNotifications(withIdentifiers: old)
+
+      guard turnedOff else { return }
+      let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+      if !indefinite && untilMs <= nowMs { return }
+
+      let content = UNMutableNotificationContent()
+      content.title = "App blocking is off"
+      content.sound = .default
+
+      if indefinite {
+        content.body = "Your apps aren't blocked. Open ChessUnlock to turn Lock back on."
+        let trigger = UNTimeIntervalNotificationTrigger(
+          timeInterval: Self.blockingOffReminderInterval, repeats: true)
+        center.add(UNNotificationRequest(
+          identifier: Self.blockingOffReminderPrefix + "repeat",
+          content: content, trigger: trigger))
+        return
+      }
+
+      content.body = "Blocking comes back on by itself. Open ChessUnlock to turn it on now."
+      let remaining = TimeInterval(untilMs - nowMs) / 1000
+      var index = 1
+      while index <= Self.blockingOffReminderMax {
+        let offset = Self.blockingOffReminderInterval * TimeInterval(index)
+        if offset >= remaining { break }
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: offset, repeats: false)
+        center.add(UNNotificationRequest(
+          identifier: Self.blockingOffReminderPrefix + String(index),
+          content: content, trigger: trigger))
+        index += 1
+      }
+    }
+  }
+
   private func consumeShieldOpenPuzzleRequest() -> Bool {
     let requestedAt = sharedDefaults.double(forKey: shieldOpenPuzzleRequestedAtStoreKey)
     guard requestedAt > 0 else { return false }
@@ -366,6 +414,11 @@ final class ScreenTimeBridge: NSObject {
         return
       }
       sharedDefaults.set(manualLockPause, forKey: "ios.screenTime.manualLockPause.v1")
+      scheduleBlockingOffReminders(
+        turnedOff: manualLockPause && !lockEnabled,
+        indefinite: indefiniteUnlock,
+        untilMs: unlockUntilMs
+      )
       sharedDefaults.set(premiumActive, forKey: "ios.screenTime.premiumActive.v1")
       sharedDefaults.set(premiumUntil, forKey: "ios.screenTime.premiumUntilMs.v1")
 

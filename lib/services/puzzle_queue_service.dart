@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../ui.dart' show ChessPuzzle, titleCase;
+import 'beginner_puzzles.dart';
 
 const String startingFen =
     "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
@@ -170,6 +171,168 @@ class PuzzleQueueService {
     }
   }
 
+  // =========================
+  // Hidden Beginner level (stored list of Lichess puzzle IDs below ~900)
+  // =========================
+  static const beginnerDifficulty = "beginner";
+  static const _beginnerSeenKey = "seen.beginner";
+  static const _beginnerCacheKey = "cache.beginnerPuzzles.v1";
+  static const beginnerPrefetchCount = 3;
+
+  LinkedHashSet<String>? _beginnerSeen;
+  Map<String, ChessPuzzle>? _beginnerCache;
+  bool _beginnerPrefetching = false;
+
+  Future<void> _loadBeginnerState() async {
+    if (_beginnerSeen != null && _beginnerCache != null) return;
+    final prefs = await _prefsFuture;
+    _beginnerSeen = LinkedHashSet<String>.from(
+      prefs.getStringList(_beginnerSeenKey) ?? const <String>[],
+    );
+    final cache = <String, ChessPuzzle>{};
+    final raw = prefs.getString(_beginnerCacheKey);
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is List) {
+          for (final item in decoded) {
+            if (item is Map) {
+              final p = _puzzleFromMap(Map<String, dynamic>.from(item));
+              if (p != null) cache[p.id] = p;
+            }
+          }
+        }
+      } catch (_) {}
+    }
+    _beginnerCache = cache;
+  }
+
+  Future<void> _persistBeginnerState() async {
+    final prefs = await _prefsFuture;
+    await prefs.setStringList(_beginnerSeenKey, _beginnerSeen!.toList());
+    await prefs.setString(
+      _beginnerCacheKey,
+      jsonEncode(_beginnerCache!.values.map(_puzzleToMap).toList()),
+    );
+  }
+
+  /// Unused Beginner puzzles rated at least [minRating], easiest first.
+  List<BeginnerPuzzleRef> _beginnerCandidates(int minRating) => [
+        for (final ref in beginnerPuzzlePool)
+          if (ref.rating >= minRating && !_beginnerSeen!.contains(ref.id)) ref,
+      ];
+
+  /// Returns the easiest unused Beginner puzzle rated at least [minRating].
+  ///
+  /// Puzzles already fetched are kept on the device, so a few stay playable
+  /// offline. Returns null when every Beginner puzzle at or above
+  /// [minRating] has been used, or none can be loaded; the caller then moves
+  /// on to Lichess's easiest level. When the whole list has been used, it
+  /// starts over so a Beginner player never runs out.
+  Future<ChessPuzzle?> nextBeginnerPuzzle({int minRating = 0}) async {
+    for (var tries = 0; tries < 3; tries++) {
+      final result = await _nextBeginnerPuzzleOnce(minRating);
+      if (result != _missingOnLichess) return result;
+    }
+    return null;
+  }
+
+  static const _missingOnLichess = ChessPuzzle(
+    id: "",
+    rating: 0,
+    type: "",
+    fen: "",
+    solutionUci: [],
+  );
+
+  Future<ChessPuzzle?> _nextBeginnerPuzzleOnce(int minRating) async {
+    await _loadBeginnerState();
+    var candidates = _beginnerCandidates(minRating);
+    if (candidates.isEmpty &&
+        beginnerPuzzlePool.every((ref) => _beginnerSeen!.contains(ref.id))) {
+      _beginnerSeen!.clear();
+      candidates = _beginnerCandidates(minRating);
+    }
+    if (candidates.isEmpty) return null;
+
+    ChessPuzzle? picked;
+    // Try the next puzzle from the network if it isn't stored yet.
+    final first = candidates.first;
+    picked = _beginnerCache![first.id];
+    picked ??= await _withRetry(
+      (timeout) => _fetchPuzzleByIdFromLichess(first.id, timeout: timeout),
+      interactive: true,
+    );
+    if (picked == null && _lastHttpStatus == 404) {
+      // Lichess removed this one: skip it for good and try the next.
+      _beginnerSeen!.add(first.id);
+      await _persistBeginnerState();
+      return _missingOnLichess;
+    }
+    // Offline: fall back to the easiest stored one that fits.
+    if (picked == null) {
+      for (final ref in candidates.skip(1)) {
+        final cached = _beginnerCache![ref.id];
+        if (cached != null) {
+          picked = cached;
+          break;
+        }
+      }
+    }
+    if (picked == null) return null;
+
+    final rating = _poolRating(picked.id) ?? picked.rating;
+    final served = ChessPuzzle(
+      id: picked.id,
+      rating: rating,
+      type: picked.type,
+      fen: picked.fen,
+      solutionUci: picked.solutionUci,
+    );
+    _beginnerSeen!.add(served.id);
+    _beginnerCache!.remove(served.id);
+    await _persistBeginnerState();
+    await _cacheLastPuzzleForDiff(beginnerDifficulty, served);
+    unawaited(prefetchBeginner(minRating: minRating).catchError((_) {}));
+    return served;
+  }
+
+  /// How many Beginner puzzles rated at least [minRating] are still unused.
+  Future<int> beginnerPuzzlesLeft({int minRating = 0}) async {
+    await _loadBeginnerState();
+    return _beginnerCandidates(minRating).length;
+  }
+
+  int? _poolRating(String id) {
+    for (final ref in beginnerPuzzlePool) {
+      if (ref.id == id) return ref.rating;
+    }
+    return null;
+  }
+
+  /// Stores the next few Beginner puzzles so they work offline.
+  Future<void> prefetchBeginner({int minRating = 0}) async {
+    if (_beginnerPrefetching) return;
+    _beginnerPrefetching = true;
+    try {
+      await _loadBeginnerState();
+      var changed = false;
+      for (final ref
+          in _beginnerCandidates(minRating).take(beginnerPrefetchCount)) {
+        if (_beginnerCache!.containsKey(ref.id)) continue;
+        final p = await _withRetry(
+          (timeout) => _fetchPuzzleByIdFromLichess(ref.id, timeout: timeout),
+        );
+        if (p == null) break;
+        _beginnerCache![p.id] = p;
+        changed = true;
+      }
+      if (changed) await _persistBeginnerState();
+    } finally {
+      _beginnerPrefetching = false;
+    }
+  }
+
   Map<String, dynamic> _puzzleToMap(ChessPuzzle p) => {
         "id": p.id,
         "rating": p.rating,
@@ -263,10 +426,25 @@ class PuzzleQueueService {
   Future<ChessPuzzle?> _fetchOnePuzzleFromLichess(
     String diff, {
     Duration timeout = backgroundTimeout,
-  }) async {
+  }) {
     final uri = Uri.parse("https://lichess.org/api/puzzle/next")
         .replace(queryParameters: {"difficulty": diff});
+    return _fetchLichessPuzzle(uri, timeout: timeout);
+  }
 
+  Future<ChessPuzzle?> _fetchPuzzleByIdFromLichess(
+    String id, {
+    Duration timeout = backgroundTimeout,
+  }) {
+    final uri = Uri.parse("https://lichess.org/api/puzzle/")
+        .resolve(Uri.encodeComponent(id));
+    return _fetchLichessPuzzle(uri, timeout: timeout);
+  }
+
+  Future<ChessPuzzle?> _fetchLichessPuzzle(
+    Uri uri, {
+    required Duration timeout,
+  }) async {
     final res = await http.get(
       uri,
       headers: const {
@@ -322,7 +500,19 @@ class PuzzleQueueService {
   Future<ChessPuzzle?> _fetchOneWithRetry(
     String diff, {
     bool interactive = false,
+  }) =>
+      _withRetry(
+        (timeout) => _fetchOnePuzzleFromLichess(diff, timeout: timeout),
+        interactive: interactive,
+      );
+
+  int? _lastHttpStatus;
+
+  Future<ChessPuzzle?> _withRetry(
+    Future<ChessPuzzle?> Function(Duration timeout) fetch, {
+    bool interactive = false,
   }) async {
+    _lastHttpStatus = null;
     // Interactive: one retry at most, short timeout, no 60 s rate-limit wait,
     // so the user sees an error with Retry within about 20 seconds.
     final maxAttempts = interactive ? 2 : 4;
@@ -330,11 +520,12 @@ class PuzzleQueueService {
     final timeout = interactive ? interactiveTimeout : backgroundTimeout;
     for (int attempt = 0; attempt < maxAttempts; attempt++) {
       try {
-        return await _fetchOnePuzzleFromLichess(diff, timeout: timeout);
+        return await fetch(timeout);
       } on HttpException catch (e) {
         final msg = e.message;
         final m = RegExp(r"HTTP\s+(\d+)").firstMatch(msg);
         final code = m != null ? int.tryParse(m.group(1) ?? "") : null;
+        _lastHttpStatus = code;
 
         if (interactive && code == 429) break;
         if (code != null && _shouldRetryStatus(code) && attempt < lastAttempt) {

@@ -133,7 +133,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(home: PaywallScreen(access: access)));
     expect(find.text('ChessUnlock Premium'), findsOneWidget);
     expect(find.text('Unlock apps for up to 180 minutes'), findsOneWidget);
-    expect(find.text('3 emergency 1-minute unlocks per day'), findsOneWidget);
+    expect(find.text('5 emergency 3-minute unlocks per day'), findsOneWidget);
     expect(find.text('LOCAL 4.99 / month'), findsOneWidget);
     expect(find.byType(Switch), findsNothing);
     expect(find.text('Manage Subscription'), findsNothing);
@@ -172,4 +172,28 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     access.dispose();
   });
+
+  testWidgets('Lite appears on the paywall only when RevenueCat offers it',
+      (tester) async {
+    tester.view.physicalSize = const Size(430, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues({});
+    final client = FakeRevenueCatClient();
+    final access = _RecordingPremiumAccess(client);
+    await access.loadOffering();
+    await tester.pumpWidget(MaterialApp(home: PaywallScreen(access: access)));
+    expect(find.text('ChessUnlock Lite'), findsNothing);
+    expect(find.text('Subscribe to Lite'), findsNothing);
+
+    client.liteOffered = true;
+    await access.loadOffering();
+    await tester.pump();
+    expect(find.text('ChessUnlock Lite'), findsOneWidget);
+    expect(find.text('Subscribe to Lite'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    access.dispose();
+  });
 }
+

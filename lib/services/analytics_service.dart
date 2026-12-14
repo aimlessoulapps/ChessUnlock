@@ -256,6 +256,19 @@ class AppAnalytics {
         },
       );
 
+  /// The puzzle level moved on its own (placement or auto-adjust).
+  static void puzzleLevelChanged({
+    required String level,
+    required String reason,
+  }) =>
+      _log(
+        "puzzle_level_changed",
+        parameters: {
+          ..._difficultyParameters(level),
+          "reason": reason,
+        },
+      );
+
   static void lockStatusChanged(bool lockEnabled) => _log(
         "lock_status_changed",
         parameters: {
@@ -360,6 +373,7 @@ class AppAnalytics {
 
   static int _difficultyRating(String difficulty) {
     return switch (difficulty.toLowerCase()) {
+      "beginner" => 600,
       "easiest" => 900,
       "easier" => 1200,
       "normal" => 1500,

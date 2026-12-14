@@ -70,6 +70,11 @@
                 android:value="app_lock_watcher" />
         </service>
 
+        <!-- Posts the "blocking is off" notification again if swiped away -->
+        <receiver
+            android:name=".BlockingOffDismissedReceiver"
+            android:exported="false" />
+
         <!-- Boot + unlock receiver -->
         <receiver
             android:name=".BootReceiver"

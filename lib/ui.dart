@@ -39,6 +39,8 @@ String titleCase(String s) =>
 
 String getDifficultyDisplayName(String difficulty) {
   return switch (difficulty.toLowerCase()) {
+    // Internal level below Easiest; never offered in the difficulty list.
+    "beginner" => "Easiest",
     "easiest" => "Easiest (900)",
     "easier" => "Easier (1200)",
     "normal" => "Normal (1500)",
@@ -227,18 +229,25 @@ class OnboardingFlow extends StatefulWidget {
 
 class _OnboardingFlowState extends State<OnboardingFlow> {
   final PageController _pageController = PageController();
-  final TextEditingController _sourceOtherController = TextEditingController();
   final Map<String, String> _answers = {};
   int _page = 0;
   bool _busy = false;
 
-  static const _pages = 5;
-  static const _sourceOptions = ["Social media", "Google/Ai", "Other"];
+  static const _pages = 4;
+  static const _permissionPage = 2;
+
+  /// Answer values saved for the level question. The app maps them to the
+  /// first puzzle's difficulty.
+  static const levelOptions = ["Beginner", "Intermediate", "Advanced"];
+  static const _levelDescriptions = {
+    "Beginner": "I'm new to chess or still learning tactics",
+    "Intermediate": "I play sometimes and know the basic tricks",
+    "Advanced": "I play a lot and like harder puzzles",
+  };
 
   static const _pageNames = [
     "welcome",
-    "source",
-    "small_puzzles",
+    "level",
     "permission",
     "ready",
   ];
@@ -261,14 +270,13 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
   @override
   void dispose() {
     _pageController.dispose();
-    _sourceOtherController.dispose();
     super.dispose();
   }
 
   Future<void> _next() async {
     if (_busy || !_canContinue) return;
 
-    if (_page == 3) {
+    if (_page == _permissionPage) {
       setState(() => _busy = true);
       await widget.onPermissionContinue();
       if (!mounted) return;
@@ -301,36 +309,9 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
     await widget.onAnswerSelected(key, answer);
   }
 
-  Future<void> _selectSourceAnswer(String answer) async {
-    if (answer == "Other") {
-      await _selectAnswer("source", _customAnswer("Other", _sourceOtherText));
-      return;
-    }
-    await _selectAnswer("source", answer);
-  }
-
-  Future<void> _setSourceOtherAnswer(String value) async {
-    if (_selectedOptionFor("source") != "Other") return;
-    await _selectAnswer("source", _customAnswer("Other", value));
-  }
-
-  String _customAnswer(String option, String value) {
-    final trimmed = value.trim();
-    return trimmed.isEmpty ? option : "$option: $trimmed";
-  }
-
-  String? _selectedOptionFor(String key) {
-    final answer = _answers[key];
-    if (answer == null) return null;
-    if (answer == "Other" || answer.startsWith("Other: ")) return "Other";
-    return answer;
-  }
-
-  String get _sourceOtherText => _sourceOtherController.text;
-
   String? _questionKeyForPage(int page) {
     return switch (page) {
-      1 => "source",
+      1 => "level",
       _ => null,
     };
   }
@@ -388,32 +369,25 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
                       const _OnboardingCopyPage(
                         icon: Icons.lock_open_rounded,
                         title: "Welcome to ChessUnlock",
+                        subtitle: "Small puzzles, real progress",
                         body:
-                            "Turn distractions into chess progress. Lock distracting apps and unlock them by solving a puzzle.",
+                            "Lock the apps that distract you and unlock them by solving a quick chess puzzle. Each time you reach for your phone becomes a small chess rep that builds pattern recognition and calculation over time.",
                         textColor: text,
                         mutedColor: muted,
                         accentColor: green,
                       ),
                       _QuestionPage(
-                        question: "Where did you hear about ChessUnlock?",
-                        options: _sourceOptions,
-                        selected: _selectedOptionFor("source"),
-                        onSelected: _selectSourceAnswer,
-                        otherController: _sourceOtherController,
-                        onOtherChanged: _setSourceOtherAnswer,
+                        question: "How well do you play chess?",
+                        hint:
+                            "Your first puzzles start here and get harder as you solve them.",
+                        options: levelOptions,
+                        descriptions: _levelDescriptions,
+                        selected: _answers["level"],
+                        onSelected: (answer) => _selectAnswer("level", answer),
                         textColor: text,
                         mutedColor: muted,
                         cardColor: card,
                         selectedColor: green,
-                      ),
-                      const _OnboardingCopyPage(
-                        icon: Icons.extension_rounded,
-                        title: "Small puzzles, real progress",
-                        body:
-                            "A quick puzzle can break the scroll loop. ChessUnlock turns each distraction into a small chess rep, helping you build pattern recognition and calculation over time.",
-                        textColor: text,
-                        mutedColor: muted,
-                        accentColor: green,
                       ),
                       _OnboardingCopyPage(
                         icon: defaultTargetPlatform == TargetPlatform.iOS
@@ -468,8 +442,7 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
                       : Text(
                           switch (_page) {
                             0 => "Get started",
-                            3 => "Continue",
-                            4 => "Choose apps",
+                            3 => "Choose apps",
                             _ => "Continue",
                           },
                         ),
@@ -519,6 +492,7 @@ class _OnboardingProgress extends StatelessWidget {
 class _OnboardingCopyPage extends StatelessWidget {
   final IconData icon;
   final String title;
+  final String? subtitle;
   final String body;
   final Color textColor;
   final Color mutedColor;
@@ -527,6 +501,7 @@ class _OnboardingCopyPage extends StatelessWidget {
   const _OnboardingCopyPage({
     required this.icon,
     required this.title,
+    this.subtitle,
     required this.body,
     required this.textColor,
     required this.mutedColor,
@@ -576,6 +551,17 @@ class _OnboardingCopyPage extends StatelessWidget {
                         ),
                     textAlign: TextAlign.center,
                   ),
+                  if (subtitle != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      subtitle!,
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                            color: accentColor,
+                            fontWeight: FontWeight.w800,
+                          ),
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
                   const SizedBox(height: 14),
                   Text(
                     body,
@@ -598,11 +584,11 @@ class _OnboardingCopyPage extends StatelessWidget {
 
 class _QuestionPage extends StatelessWidget {
   final String question;
+  final String? hint;
   final List<String> options;
+  final Map<String, String> descriptions;
   final String? selected;
   final ValueChanged<String> onSelected;
-  final TextEditingController? otherController;
-  final ValueChanged<String>? onOtherChanged;
   final Color textColor;
   final Color mutedColor;
   final Color cardColor;
@@ -610,11 +596,11 @@ class _QuestionPage extends StatelessWidget {
 
   const _QuestionPage({
     required this.question,
+    this.hint,
     required this.options,
+    this.descriptions = const {},
     required this.selected,
     required this.onSelected,
-    this.otherController,
-    this.onOtherChanged,
     required this.textColor,
     required this.mutedColor,
     required this.cardColor,
@@ -639,9 +625,21 @@ class _QuestionPage extends StatelessWidget {
                       fontWeight: FontWeight.w900,
                     ),
               ),
+              if (hint != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  hint!,
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: mutedColor,
+                        fontWeight: FontWeight.w600,
+                        height: 1.4,
+                      ),
+                ),
+              ],
               const SizedBox(height: 22),
               ...options.map((option) {
                 final isSelected = selected == option;
+                final description = descriptions[option];
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 10),
                   child: InkWell(
@@ -674,15 +672,33 @@ class _QuestionPage extends StatelessWidget {
                       child: Row(
                         children: [
                           Expanded(
-                            child: Text(
-                              option,
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .titleSmall
-                                  ?.copyWith(
-                                    color: textColor,
-                                    fontWeight: FontWeight.w800,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  option,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .titleSmall
+                                      ?.copyWith(
+                                        color: textColor,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                ),
+                                if (description != null) ...[
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    description,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall
+                                        ?.copyWith(
+                                          color: mutedColor,
+                                          fontWeight: FontWeight.w600,
+                                        ),
                                   ),
+                                ],
+                              ],
                             ),
                           ),
                           Icon(
@@ -697,74 +713,8 @@ class _QuestionPage extends StatelessWidget {
                   ),
                 );
               }),
-              if (selected == "Other" && otherController != null) ...[
-                const SizedBox(height: 2),
-                _OtherAnswerField(
-                  controller: otherController!,
-                  onChanged: onOtherChanged,
-                  textColor: textColor,
-                  mutedColor: mutedColor,
-                  cardColor: cardColor,
-                  selectedColor: selectedColor,
-                ),
-              ],
             ],
           ),
-        ),
-      ),
-    );
-  }
-}
-
-class _OtherAnswerField extends StatelessWidget {
-  final TextEditingController controller;
-  final ValueChanged<String>? onChanged;
-  final Color textColor;
-  final Color mutedColor;
-  final Color cardColor;
-  final Color selectedColor;
-
-  const _OtherAnswerField({
-    required this.controller,
-    required this.onChanged,
-    required this.textColor,
-    required this.mutedColor,
-    required this.cardColor,
-    required this.selectedColor,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return TextField(
-      controller: controller,
-      onChanged: onChanged,
-      maxLength: 40,
-      maxLines: 1,
-      textInputAction: TextInputAction.done,
-      style: Theme.of(context).textTheme.titleSmall?.copyWith(
-            color: textColor,
-            fontWeight: FontWeight.w700,
-          ),
-      cursorColor: selectedColor,
-      decoration: InputDecoration(
-        counterText: "",
-        hintText: "Type a short answer",
-        hintStyle: TextStyle(color: mutedColor),
-        filled: true,
-        fillColor: cardColor,
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 16,
-          vertical: 15,
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(20),
-          borderSide: BorderSide(
-            color: selectedColor.withValues(alpha: 0.35),
-          ),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(20),
-          borderSide: BorderSide(color: selectedColor),
         ),
       ),
     );
@@ -800,6 +750,7 @@ class HomeTab extends StatelessWidget {
   final Map<String, Uint8List> iconsByPkg;
 
   final int emergencyUnlockRemaining;
+  final int emergencyUnlockMinutes;
   final Duration emergencyUnlockActiveRemaining;
   final bool emergencyUnlockBusy;
   final VoidCallback onEmergencyUnlock;
@@ -829,6 +780,7 @@ class HomeTab extends StatelessWidget {
     required this.accuracyPct,
     required this.iconsByPkg,
     required this.emergencyUnlockRemaining,
+    this.emergencyUnlockMinutes = 1,
     required this.emergencyUnlockActiveRemaining,
     required this.emergencyUnlockBusy,
     required this.onEmergencyUnlock,
@@ -1042,6 +994,7 @@ class HomeTab extends StatelessWidget {
                                   child: EmergencyUnlockButton(
                                 compact: true,
                                 remaining: emergencyUnlockRemaining,
+                                minutes: emergencyUnlockMinutes,
                                 activeRemaining: emergencyUnlockActiveRemaining,
                                 busy: emergencyUnlockBusy,
                                 onTap: onEmergencyUnlock,
@@ -1177,6 +1130,7 @@ class HomeTab extends StatelessWidget {
 class EmergencyUnlockButton extends StatelessWidget {
   final bool compact;
   final int remaining;
+  final int minutes;
   final Duration activeRemaining;
   final bool busy;
   final VoidCallback onTap;
@@ -1185,6 +1139,7 @@ class EmergencyUnlockButton extends StatelessWidget {
     super.key,
     this.compact = false,
     required this.remaining,
+    this.minutes = 1,
     required this.activeRemaining,
     required this.busy,
     required this.onTap,
@@ -1208,7 +1163,8 @@ class EmergencyUnlockButton extends StatelessWidget {
       enabled: canUse,
       label: isActive
           ? "Emergency unlock active, $badgeText remaining"
-          : "Emergency unlock, 1 minute, $safeRemaining remaining",
+          : "Emergency unlock, ${minutes == 1 ? "1 minute" : "$minutes minutes"}, "
+              "$safeRemaining remaining",
       child: OutlinedButton(
         onPressed: canUse ? onTap : null,
         style: OutlinedButton.styleFrom(
@@ -1232,7 +1188,7 @@ class EmergencyUnlockButton extends StatelessWidget {
                           .textTheme
                           .labelSmall
                           ?.copyWith(fontWeight: FontWeight.w900)),
-                  Text(isActive ? badgeText : '$badgeText / 1 min',
+                  Text(isActive ? badgeText : '$badgeText / $minutes min',
                       textAlign: TextAlign.center,
                       style: Theme.of(context).textTheme.labelSmall),
                 ],
@@ -1256,7 +1212,7 @@ class EmergencyUnlockButton extends StatelessWidget {
                             ),
                       ),
                       Text(
-                        "1 min",
+                        "$minutes min",
                         style: Theme.of(context).textTheme.labelSmall?.copyWith(
                               color: cs.onSurfaceVariant,
                               fontWeight: FontWeight.w700,
@@ -1833,6 +1789,9 @@ class SettingsTab extends StatelessWidget {
   final Duration unlockRemaining;
   final bool isPremium;
 
+  /// Lite is active: Premium features, ads stay.
+  final bool isLite;
+
   final String difficulty;
 
   final AppThemeMode themeMode;
@@ -1855,6 +1814,7 @@ class SettingsTab extends StatelessWidget {
     required this.indefiniteUnlock,
     required this.unlockRemaining,
     required this.isPremium,
+    this.isLite = false,
     required this.difficulty,
     required this.themeMode,
     required this.onThemeModeChanged,
@@ -1899,12 +1859,16 @@ class SettingsTab extends StatelessWidget {
                     icon: isPremium
                         ? Icons.verified_rounded
                         : Icons.workspace_premium_rounded,
-                    title: isPremium
-                        ? "ChessUnlock Premium active"
-                        : "Get ChessUnlock Premium",
-                    subtitle: isPremium
-                        ? "Premium features are unlocked"
-                        : "Unlock premium features",
+                    title: isLite
+                        ? "ChessUnlock Lite active"
+                        : isPremium
+                            ? "ChessUnlock Premium active"
+                            : "Get ChessUnlock Premium",
+                    subtitle: isLite
+                        ? "Premium features with ads. Upgrade to remove ads"
+                        : isPremium
+                            ? "Premium features are unlocked"
+                            : "Unlock premium features",
                     trailing: Icon(
                       isPremium
                           ? Icons.check_circle_rounded
@@ -1947,8 +1911,8 @@ class SettingsTab extends StatelessWidget {
                     icon: Icons.extension_rounded,
                     title: "Difficulty",
                     subtitle: isPremium
-                        ? "Controls the next puzzle request"
-                        : "Premium feature. Free uses Normal (1500)",
+                        ? "Auto adjusts as you solve, or pick a level"
+                        : "Adjusts as you solve. Premium can pick a level",
                     trailing: ConstrainedBox(
                         constraints: BoxConstraints(
                             maxWidth: min(
@@ -3051,7 +3015,7 @@ class PaywallScreen extends StatelessWidget {
                     const SizedBox(height: 10),
                     const _PremiumFeatureRow(
                       icon: Icons.bolt_rounded,
-                      title: "3 emergency 1-minute unlocks per day",
+                      title: "5 emergency 3-minute unlocks per day",
                     ),
                     const SizedBox(height: 10),
                     const _PremiumFeatureRow(
@@ -3079,11 +3043,14 @@ class PaywallScreen extends StatelessWidget {
               ),
               const SizedBox(height: 16),
               GlassCard(
-                child: Text(access.isPremium
-                    ? 'Premium active'
-                    : (access.monthlyPrice == null
-                        ? 'Monthly subscription unavailable'
-                        : '${access.monthlyPrice} / month')),
+                child: Text(access.hasLite
+                    ? 'Lite active. Premium removes ads'
+                        '${access.monthlyPrice == null ? '' : ' for ${access.monthlyPrice} / month'}.'
+                    : access.isPremium
+                        ? 'Premium active'
+                        : (access.monthlyPrice == null
+                            ? 'Monthly subscription unavailable'
+                            : '${access.monthlyPrice} / month')),
               ),
               const SizedBox(height: 16),
               Text(
@@ -3098,19 +3065,65 @@ class PaywallScreen extends StatelessWidget {
               FilledButton(
                 onPressed: access.busy
                     ? null
-                    : access.hasSubscriptionPremium
-                        ? () => openSubscriptionManagement(context, access)
-                        : access.hasLocalOverride
+                    : access.hasLite
+                        ? (access.monthlyPackage == null
                             ? null
-                            : access.monthlyPackage == null
+                            : () => _perform(context, access.subscribe))
+                        : access.hasSubscriptionPremium
+                            ? () => openSubscriptionManagement(context, access)
+                            : access.hasLocalOverride
                                 ? null
-                                : () => _perform(context, access.subscribe),
-                child: Text(access.hasSubscriptionPremium
-                    ? 'Manage Subscription'
-                    : access.hasLocalOverride
-                        ? 'Premium active (code)'
-                        : 'Continue / Subscribe Monthly'),
+                                : access.monthlyPackage == null
+                                    ? null
+                                    : () => _perform(context, access.subscribe),
+                child: Text(access.hasLite
+                    ? 'Upgrade to Premium'
+                    : access.hasSubscriptionPremium
+                        ? 'Manage Subscription'
+                        : access.hasLocalOverride
+                            ? 'Premium active (code)'
+                            : 'Continue / Subscribe Monthly'),
               ),
+              if (access.hasLite)
+                TextButton(
+                  onPressed: access.busy
+                      ? null
+                      : () => openSubscriptionManagement(context, access),
+                  child: const Text('Manage Lite subscription'),
+                ),
+              if (access.liteForSale) ...[
+                const SizedBox(height: 12),
+                GlassCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        'ChessUnlock Lite',
+                        style: Theme.of(context)
+                            .textTheme
+                            .titleMedium
+                            ?.copyWith(fontWeight: FontWeight.w800),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'All Premium features, but ads stay. '
+                        '${access.litePrice} / month.',
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                              color: cs.onSurfaceVariant,
+                              fontWeight: FontWeight.w600,
+                            ),
+                      ),
+                      const SizedBox(height: 8),
+                      OutlinedButton(
+                        onPressed: access.busy
+                            ? null
+                            : () => _perform(context, access.subscribeLite),
+                        child: const Text('Subscribe to Lite'),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               const SizedBox(height: 4),
               Wrap(
                 alignment: WrapAlignment.center,
