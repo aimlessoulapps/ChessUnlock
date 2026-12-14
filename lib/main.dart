@@ -2569,7 +2569,10 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
   }
 
   Future<bool> _prepareRewardedAdForWatch() async {
-    final ad = _rewardedAd ?? await _loadRewardedAd(reason: "watch_button");
+    // The user asked for an ad now, so try one load immediately even if an
+    // earlier failure put background retries on hold.
+    final ad = _rewardedAd ??
+        await _loadRewardedAd(reason: "watch_button", ignoreRetryDelay: true);
     if (ad == null) {
       _debugRewarded(
         "rewarded watch unavailable; "
