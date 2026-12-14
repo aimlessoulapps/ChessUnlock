@@ -4,7 +4,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  testWidgets('Other keeps typed source details in the local-save callback',
+  testWidgets('welcome screen carries the small puzzles message',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: OnboardingFlow(
+        onAnswerSelected: (key, answer) async {},
+        onPermissionContinue: () async {},
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Welcome to ChessUnlock'), findsOneWidget);
+    expect(find.text('Small puzzles, real progress'), findsOneWidget);
+  });
+
+  testWidgets('level question must be answered before continuing',
       (tester) async {
     final answers = <String, String>{};
     await tester.pumpWidget(MaterialApp(
@@ -15,16 +28,21 @@ void main() {
     ));
     await tester.tap(find.text('Get started'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Other'));
-    await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField), 'private@example.com');
-    await tester.pump();
-
-    expect(answers, {'source': 'Other: private@example.com'});
-    expect(find.text('private@example.com'), findsOneWidget);
+    expect(find.text('How well do you play chess?'), findsOneWidget);
+    for (final level in ['Beginner', 'Intermediate', 'Advanced']) {
+      expect(find.text(level), findsOneWidget);
+    }
+    // Continue does nothing until a level is picked.
     await tester.tap(find.text('Continue'));
     await tester.pumpAndSettle();
-    expect(find.text('Small puzzles, real progress'), findsOneWidget);
+    expect(find.text('How well do you play chess?'), findsOneWidget);
+
+    await tester.tap(find.text('Intermediate'));
+    await tester.pumpAndSettle();
+    expect(answers, {'level': 'Intermediate'});
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    expect(find.text('How well do you play chess?'), findsNothing);
   });
 
   testWidgets('each onboarding page is reported once when shown',
@@ -41,12 +59,11 @@ void main() {
     expect(viewed, ['0:welcome']);
     await tester.tap(find.text('Get started'));
     await tester.pumpAndSettle();
-    expect(viewed, ['0:welcome', '1:source']);
+    expect(viewed, ['0:welcome', '1:level']);
   });
 
   for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
-    testWidgets(
-        '$platform five onboarding steps retain permission and app selection',
+    testWidgets('$platform four onboarding steps run permission then finish',
         (tester) async {
       debugDefaultTargetPlatformOverride = platform;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
@@ -55,6 +72,7 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       final answers = <String, String>{};
+      final viewed = <String>[];
       var permissions = 0;
       var completed = false;
       await tester.pumpWidget(MaterialApp(
@@ -71,6 +89,8 @@ void main() {
                                       onPermissionContinue: () async {
                                         permissions++;
                                       },
+                                      onPageViewed: (index, name) =>
+                                          viewed.add(name),
                                     ))) ??
                         false;
                   },
@@ -79,20 +99,10 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Get started'));
       await tester.pumpAndSettle();
-      for (final source in ['Social media', 'Google/Ai', 'Other']) {
-        expect(find.text(source), findsOneWidget);
-      }
-      for (final removed in ['Meta ads', 'Reddit', 'ChatGPT / AI search']) {
-        expect(find.text(removed), findsNothing);
-      }
-      await tester.tap(find.text('Google/Ai'));
+      await tester.tap(find.text('Beginner'));
       await tester.pumpAndSettle();
-      expect(answers, {'source': 'Google/Ai'});
-      await tester.tap(find.text('Continue'));
-      await tester.pumpAndSettle();
-      expect(find.text('Small puzzles, real progress'), findsOneWidget);
-      expect(find.text('Which apps distract you the most?'), findsNothing);
-      expect(find.text('What is your main goal?'), findsNothing);
+      expect(answers, {'level': 'Beginner'});
+      expect(find.text('Where did you hear about us?'), findsNothing);
       await tester.tap(find.text('Continue'));
       await tester.pumpAndSettle();
       expect(
@@ -103,10 +113,11 @@ void main() {
       await tester.tap(find.text('Continue'));
       await tester.pumpAndSettle();
       expect(permissions, 1);
-      expect(find.text('Choose apps'), findsOneWidget);
+      expect(find.text("You're ready."), findsOneWidget);
       await tester.tap(find.text('Choose apps'));
       await tester.pumpAndSettle();
       expect(completed, isTrue);
+      expect(viewed, ['welcome', 'level', 'permission', 'ready']);
       await tester.pumpWidget(const SizedBox.shrink());
       debugDefaultTargetPlatformOverride = null;
     });

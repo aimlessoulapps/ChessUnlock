@@ -771,7 +771,8 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     answers[key] = answer;
     await prefs.setString(_kOnboardingAnswers, jsonEncode(answers));
 
-    if (key == "source" ||
+    if (key == "level" ||
+        key == "source" ||
         key == "distraction" ||
         key == "goal" ||
         key == "strictness") {

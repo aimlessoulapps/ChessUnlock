@@ -227,18 +227,25 @@ class OnboardingFlow extends StatefulWidget {
 
 class _OnboardingFlowState extends State<OnboardingFlow> {
   final PageController _pageController = PageController();
-  final TextEditingController _sourceOtherController = TextEditingController();
   final Map<String, String> _answers = {};
   int _page = 0;
   bool _busy = false;
 
-  static const _pages = 5;
-  static const _sourceOptions = ["Social media", "Google/Ai", "Other"];
+  static const _pages = 4;
+  static const _permissionPage = 2;
+
+  /// Answer values saved for the level question. The app maps them to the
+  /// first puzzle's difficulty.
+  static const levelOptions = ["Beginner", "Intermediate", "Advanced"];
+  static const _levelDescriptions = {
+    "Beginner": "I'm new to chess or still learning tactics",
+    "Intermediate": "I play sometimes and know the basic tricks",
+    "Advanced": "I play a lot and like harder puzzles",
+  };
 
   static const _pageNames = [
     "welcome",
-    "source",
-    "small_puzzles",
+    "level",
     "permission",
     "ready",
   ];
@@ -261,14 +268,13 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
   @override
   void dispose() {
     _pageController.dispose();
-    _sourceOtherController.dispose();
     super.dispose();
   }
 
   Future<void> _next() async {
     if (_busy || !_canContinue) return;
 
-    if (_page == 3) {
+    if (_page == _permissionPage) {
       setState(() => _busy = true);
       await widget.onPermissionContinue();
       if (!mounted) return;
@@ -301,36 +307,9 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
     await widget.onAnswerSelected(key, answer);
   }
 
-  Future<void> _selectSourceAnswer(String answer) async {
-    if (answer == "Other") {
-      await _selectAnswer("source", _customAnswer("Other", _sourceOtherText));
-      return;
-    }
-    await _selectAnswer("source", answer);
-  }
-
-  Future<void> _setSourceOtherAnswer(String value) async {
-    if (_selectedOptionFor("source") != "Other") return;
-    await _selectAnswer("source", _customAnswer("Other", value));
-  }
-
-  String _customAnswer(String option, String value) {
-    final trimmed = value.trim();
-    return trimmed.isEmpty ? option : "$option: $trimmed";
-  }
-
-  String? _selectedOptionFor(String key) {
-    final answer = _answers[key];
-    if (answer == null) return null;
-    if (answer == "Other" || answer.startsWith("Other: ")) return "Other";
-    return answer;
-  }
-
-  String get _sourceOtherText => _sourceOtherController.text;
-
   String? _questionKeyForPage(int page) {
     return switch (page) {
-      1 => "source",
+      1 => "level",
       _ => null,
     };
   }
@@ -388,32 +367,25 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
                       const _OnboardingCopyPage(
                         icon: Icons.lock_open_rounded,
                         title: "Welcome to ChessUnlock",
+                        subtitle: "Small puzzles, real progress",
                         body:
-                            "Turn distractions into chess progress. Lock distracting apps and unlock them by solving a puzzle.",
+                            "Lock the apps that distract you and unlock them by solving a quick chess puzzle. Each time you reach for your phone becomes a small chess rep that builds pattern recognition and calculation over time.",
                         textColor: text,
                         mutedColor: muted,
                         accentColor: green,
                       ),
                       _QuestionPage(
-                        question: "Where did you hear about ChessUnlock?",
-                        options: _sourceOptions,
-                        selected: _selectedOptionFor("source"),
-                        onSelected: _selectSourceAnswer,
-                        otherController: _sourceOtherController,
-                        onOtherChanged: _setSourceOtherAnswer,
+                        question: "How well do you play chess?",
+                        hint:
+                            "Your first puzzles start here and get harder as you solve them.",
+                        options: levelOptions,
+                        descriptions: _levelDescriptions,
+                        selected: _answers["level"],
+                        onSelected: (answer) => _selectAnswer("level", answer),
                         textColor: text,
                         mutedColor: muted,
                         cardColor: card,
                         selectedColor: green,
-                      ),
-                      const _OnboardingCopyPage(
-                        icon: Icons.extension_rounded,
-                        title: "Small puzzles, real progress",
-                        body:
-                            "A quick puzzle can break the scroll loop. ChessUnlock turns each distraction into a small chess rep, helping you build pattern recognition and calculation over time.",
-                        textColor: text,
-                        mutedColor: muted,
-                        accentColor: green,
                       ),
                       _OnboardingCopyPage(
                         icon: defaultTargetPlatform == TargetPlatform.iOS
@@ -468,8 +440,7 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
                       : Text(
                           switch (_page) {
                             0 => "Get started",
-                            3 => "Continue",
-                            4 => "Choose apps",
+                            3 => "Choose apps",
                             _ => "Continue",
                           },
                         ),
@@ -519,6 +490,7 @@ class _OnboardingProgress extends StatelessWidget {
 class _OnboardingCopyPage extends StatelessWidget {
   final IconData icon;
   final String title;
+  final String? subtitle;
   final String body;
   final Color textColor;
   final Color mutedColor;
@@ -527,6 +499,7 @@ class _OnboardingCopyPage extends StatelessWidget {
   const _OnboardingCopyPage({
     required this.icon,
     required this.title,
+    this.subtitle,
     required this.body,
     required this.textColor,
     required this.mutedColor,
@@ -576,6 +549,17 @@ class _OnboardingCopyPage extends StatelessWidget {
                         ),
                     textAlign: TextAlign.center,
                   ),
+                  if (subtitle != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      subtitle!,
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                            color: accentColor,
+                            fontWeight: FontWeight.w800,
+                          ),
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
                   const SizedBox(height: 14),
                   Text(
                     body,
@@ -598,11 +582,11 @@ class _OnboardingCopyPage extends StatelessWidget {
 
 class _QuestionPage extends StatelessWidget {
   final String question;
+  final String? hint;
   final List<String> options;
+  final Map<String, String> descriptions;
   final String? selected;
   final ValueChanged<String> onSelected;
-  final TextEditingController? otherController;
-  final ValueChanged<String>? onOtherChanged;
   final Color textColor;
   final Color mutedColor;
   final Color cardColor;
@@ -610,11 +594,11 @@ class _QuestionPage extends StatelessWidget {
 
   const _QuestionPage({
     required this.question,
+    this.hint,
     required this.options,
+    this.descriptions = const {},
     required this.selected,
     required this.onSelected,
-    this.otherController,
-    this.onOtherChanged,
     required this.textColor,
     required this.mutedColor,
     required this.cardColor,
@@ -639,9 +623,21 @@ class _QuestionPage extends StatelessWidget {
                       fontWeight: FontWeight.w900,
                     ),
               ),
+              if (hint != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  hint!,
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: mutedColor,
+                        fontWeight: FontWeight.w600,
+                        height: 1.4,
+                      ),
+                ),
+              ],
               const SizedBox(height: 22),
               ...options.map((option) {
                 final isSelected = selected == option;
+                final description = descriptions[option];
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 10),
                   child: InkWell(
@@ -674,15 +670,33 @@ class _QuestionPage extends StatelessWidget {
                       child: Row(
                         children: [
                           Expanded(
-                            child: Text(
-                              option,
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .titleSmall
-                                  ?.copyWith(
-                                    color: textColor,
-                                    fontWeight: FontWeight.w800,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  option,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .titleSmall
+                                      ?.copyWith(
+                                        color: textColor,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                ),
+                                if (description != null) ...[
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    description,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall
+                                        ?.copyWith(
+                                          color: mutedColor,
+                                          fontWeight: FontWeight.w600,
+                                        ),
                                   ),
+                                ],
+                              ],
                             ),
                           ),
                           Icon(
@@ -697,74 +711,8 @@ class _QuestionPage extends StatelessWidget {
                   ),
                 );
               }),
-              if (selected == "Other" && otherController != null) ...[
-                const SizedBox(height: 2),
-                _OtherAnswerField(
-                  controller: otherController!,
-                  onChanged: onOtherChanged,
-                  textColor: textColor,
-                  mutedColor: mutedColor,
-                  cardColor: cardColor,
-                  selectedColor: selectedColor,
-                ),
-              ],
             ],
           ),
-        ),
-      ),
-    );
-  }
-}
-
-class _OtherAnswerField extends StatelessWidget {
-  final TextEditingController controller;
-  final ValueChanged<String>? onChanged;
-  final Color textColor;
-  final Color mutedColor;
-  final Color cardColor;
-  final Color selectedColor;
-
-  const _OtherAnswerField({
-    required this.controller,
-    required this.onChanged,
-    required this.textColor,
-    required this.mutedColor,
-    required this.cardColor,
-    required this.selectedColor,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return TextField(
-      controller: controller,
-      onChanged: onChanged,
-      maxLength: 40,
-      maxLines: 1,
-      textInputAction: TextInputAction.done,
-      style: Theme.of(context).textTheme.titleSmall?.copyWith(
-            color: textColor,
-            fontWeight: FontWeight.w700,
-          ),
-      cursorColor: selectedColor,
-      decoration: InputDecoration(
-        counterText: "",
-        hintText: "Type a short answer",
-        hintStyle: TextStyle(color: mutedColor),
-        filled: true,
-        fillColor: cardColor,
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 16,
-          vertical: 15,
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(20),
-          borderSide: BorderSide(
-            color: selectedColor.withValues(alpha: 0.35),
-          ),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(20),
-          borderSide: BorderSide(color: selectedColor),
         ),
       ),
     );
