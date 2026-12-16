@@ -1394,9 +1394,15 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
         level: _levelService.level,
         reason: "beginner_list_used",
       );
+      return _puzzleQueue.nextPuzzle("easiest");
     }
-    // Offline with nothing stored: try Lichess's easiest level once.
-    return _puzzleQueue.nextPuzzle("easiest");
+    // Lichess can't be reached and nothing is stored: use a built-in
+    // Beginner puzzle so the user can still unlock their apps.
+    final offline = await _puzzleQueue.offlinePuzzle(
+      LevelService.beginner,
+      minRating: minRating,
+    );
+    return offline ?? _puzzleQueue.nextPuzzle("easiest");
   }
 
   Future<void> _showNextPuzzleForCurrentDifficulty(
