@@ -126,30 +126,60 @@ void main() {
       },
     );
 
-    test('skips the network for a while after it fails', () async {
+    test('with no connection it tries Lichess once, then every time',
+        () async {
       SharedPreferences.setMockInitialValues({});
-      final queue = service(SharedPreferences.getInstance());
+      final queue = PuzzleQueueService(
+        SharedPreferences.getInstance(),
+        difficultyOptions: levels.skip(1).toList(),
+        queueRefillWhenBelow: 0,
+      );
       await queue.loadFromPrefs();
       var requests = 0;
       final counting = MockClient((_) async {
         requests++;
         throw http.ClientException('Failed host lookup');
       });
+      final first = await http.runWithClient(
+        () => queue.nextPuzzle('normal'),
+        () => counting,
+      );
+      expect(first, isNotNull, reason: 'a built-in puzzle is served');
+      expect(requests, 1, reason: 'no retry wait with no connection');
+      expect(queue.lichessUnreachable, isTrue);
       await http.runWithClient(
         () => queue.nextPuzzle('normal'),
         () => counting,
       );
-      final afterFirst = requests;
-      final second = await http.runWithClient(
+      expect(requests, 2, reason: 'Lichess is tried again on the next load');
+    });
+
+    test('with internet, a bad Lichess puzzle is replaced from Lichess',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final queue = PuzzleQueueService(
+        SharedPreferences.getInstance(),
+        difficultyOptions: levels.skip(1).toList(),
+        queueRefillWhenBelow: 0,
+      );
+      await queue.loadFromPrefs();
+      var requests = 0;
+      final client = MockClient((_) async {
+        requests++;
+        if (requests == 1) return http.Response('{not json', 200);
+        return http.Response(
+          '{"puzzle":{"id":"fromLichess","initialPly":1,'
+          '"solution":["e7e5"]},"game":{"pgn":"e4 e5"}}',
+          200,
+        );
+      });
+      final p = await http.runWithClient(
         () => queue.nextPuzzle('normal'),
-        () => counting,
+        () => client,
       );
-      expect(second, isNotNull);
-      expect(
-        requests,
-        afterFirst,
-        reason: 'second load did not wait on Lichess',
-      );
+      expect(p?.id, 'fromLichess');
+      expect(requests, 2);
+      expect(queue.lichessUnreachable, isFalse);
     });
 
     test(

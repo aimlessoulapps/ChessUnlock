@@ -5,6 +5,8 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:advanced_chess_board/advanced_chess_board.dart'
+    show BoardMoveAnimation;
 import 'package:advanced_chess_board/chess_board_controller.dart';
 import 'package:chess/chess.dart' as ch;
 import 'package:flutter/cupertino.dart';
@@ -407,9 +409,12 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
   /// From and to squares of the last move played in the puzzle.
   List<String> _lastMoveSquares = const [];
 
-  /// How long the opponent waits before replying, so the user can see
-  /// their own move land and then the reply.
-  static const _opponentReplyDelay = Duration(milliseconds: 750);
+  /// How long the opponent waits before replying.
+  static const _opponentReplyDelay = Duration(milliseconds: 250);
+
+  /// The opponent's reply, slid slowly across the board so it's easy to see.
+  BoardMoveAnimation? _replyAnimation;
+  int _replyAnimationId = 0;
   Timer? _autoCheckTimer;
   Timer? _checkTimeout;
   int _checkToken = 0;
@@ -1404,6 +1409,10 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
       );
       return _puzzleQueue.nextPuzzle("easiest");
     }
+    if (!_puzzleQueue.lichessUnreachable) {
+      // Lichess answered but had no usable Beginner puzzle right now.
+      return _puzzleQueue.nextPuzzle("easiest");
+    }
     // Lichess can't be reached and nothing is stored: use a built-in
     // Beginner puzzle so the user can still unlock their apps.
     final offline = await _puzzleQueue.offlinePuzzle(
@@ -2050,6 +2059,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     _isChecking = false;
     _waitingForOpponent = false;
     _lastMoveSquares = const [];
+    _replyAnimation = null;
     _pendingUserFen = null;
 
     _positionFen = engine.fen;
@@ -2242,6 +2252,11 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
       _positionFen = engine.fen;
       _waitingForOpponent = false;
       _lastMoveSquares = _uciSquares(replyUci);
+      _replyAnimation = BoardMoveAnimation(
+        from: replyUci.substring(0, 2),
+        to: replyUci.substring(2, 4),
+        id: ++_replyAnimationId,
+      );
       _setBoardFen(_positionFen);
 
       if (_progressIndex >= puzzle.solutionUci.length) {
@@ -4064,6 +4079,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
               isChecking: _isChecking,
               waitingForOpponent: _waitingForOpponent,
               lastMoveSquares: _lastMoveSquares,
+              replyAnimation: _replyAnimation,
               premium: _premiumStatusReady && _adFree,
               hintEnabled: _hintAvailable,
               hintStatusLabel:

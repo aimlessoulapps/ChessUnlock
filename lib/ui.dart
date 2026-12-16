@@ -1406,6 +1406,9 @@ class PuzzleTab extends StatelessWidget {
   /// From and to squares of the last move played, highlighted on the board.
   final List<String> lastMoveSquares;
 
+  /// The opponent's reply, slid across the board.
+  final BoardMoveAnimation? replyAnimation;
+
   /// Premium users never see ads, so the ad space is removed.
   final bool premium;
 
@@ -1441,6 +1444,7 @@ class PuzzleTab extends StatelessWidget {
     required this.isChecking,
     this.waitingForOpponent = false,
     this.lastMoveSquares = const [],
+    this.replyAnimation,
     this.premium = false,
     required this.hintEnabled,
     required this.hintStatusLabel,
@@ -1604,6 +1608,9 @@ class PuzzleTab extends StatelessWidget {
                                       enableMoves: canUserMove,
                                       highlightLastMove: false,
                                       highlightedSquares: lastMoveSquares,
+                                      animatedMove: replyAnimation,
+                                      moveAnimationDuration:
+                                          const Duration(milliseconds: 400),
                                       lightSquareColor:
                                           const Color(0xFFE9E9E9),
                                       darkSquareColor:

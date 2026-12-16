@@ -643,7 +643,7 @@ void main() {
     await disposeApp(tester);
   });
 
-  testWidgets('opponent replies after a pause and the last move is shown',
+  testWidgets('opponent reply slides across the board and is highlighted',
       (tester) async {
     final queue = _ControlledPuzzleQueue();
     await launch(tester, TargetPlatform.android, premium: true, queue: queue);
@@ -661,12 +661,14 @@ void main() {
     expect(puzzleTab(tester).waitingForOpponent, isTrue);
     expect(puzzleTab(tester).lastMoveSquares, ['e2', 'e4']);
     expect(find.text("Opponent's move…", skipOffstage: false), findsOneWidget);
-    await pumpFrames(tester, 5); // Not yet: the reply waits 0.75 s.
-    expect(puzzleTab(tester).lastMoveSquares, ['e2', 'e4']);
-    await pumpFrames(tester, 4);
+    await pumpFrames(tester, 2); // The reply comes 0.25 s after the check.
     expect(puzzleTab(tester).waitingForOpponent, isFalse);
     expect(puzzleTab(tester).lastMoveSquares, ['e7', 'e5']);
+    final slide = puzzleTab(tester).replyAnimation;
+    expect((slide?.from, slide?.to), ('e7', 'e5'));
     expect(puzzleTab(tester).canUserMove, isTrue);
+    await pumpFrames(tester, 5); // The slide takes 0.4 s.
+    expect(puzzleTab(tester).replyAnimation?.id, slide?.id);
     await disposeApp(tester);
   });
 

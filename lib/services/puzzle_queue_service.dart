@@ -78,11 +78,11 @@ class PuzzleQueueService {
     }
   }
 
-  /// Returns a puzzle for [diff]: from the stored offline buffer first,
-  /// then from Lichess. When Lichess can't be reached (or only sends one
-  /// already used), it falls back to the built-in offline puzzles, so the
-  /// user can always unlock their apps. It never serves the puzzle the user
-  /// just solved when another one exists.
+  /// Returns a puzzle for [diff]: from the Lichess puzzles already stored on
+  /// the device first, then straight from Lichess. Only when Lichess can't
+  /// be reached does it use a built-in puzzle, so the user can always unlock
+  /// their apps. It never serves the puzzle the user just solved when
+  /// another one exists.
   Future<ChessPuzzle?> nextPuzzle(String diff) async {
     final q = _queueByDiff[diff] ??= <ChessPuzzle>[];
     if (q.isNotEmpty) {
@@ -91,25 +91,24 @@ class PuzzleQueueService {
       return next;
     }
 
-    if (_recentlyOffline) {
-      // Lichess just failed with a network error; don't make the user wait
-      // through the timeouts again. Keep trying in the background.
-      _maybeKickRefill(diff);
-      return offlinePuzzle(diff);
-    }
-
-    // The user is waiting, so use a short timeout and fail fast.
-    final fetched = await _fetchOneWithRetry(diff, interactive: true);
-    if (fetched != null) {
-      final seen = _seenIdsByDiff[diff] ??= LinkedHashSet<String>();
-      if (!seen.contains(fetched.id)) {
+    final seen = _seenIdsByDiff[diff] ??= LinkedHashSet<String>();
+    // Lichess sends a new puzzle on every call, so a used or broken one is
+    // just asked for again. The user is waiting, so fail fast.
+    for (var tries = 0; tries < 3; tries++) {
+      var unreachable = false;
+      final fetched = await _withRetry(
+        (timeout) => _fetchOnePuzzleFromLichess(diff, timeout: timeout),
+        interactive: true,
+        onUnreachable: (value) => unreachable = value,
+      );
+      if (fetched != null && !seen.contains(fetched.id)) {
         await _cacheLastPuzzleForDiff(diff, fetched);
         _markSeen(diff, fetched.id);
         await _persistSeen(diff);
         _maybeKickRefill(diff);
         return fetched;
       }
-      // Lichess served one we already used; let the refill find another.
+      if (fetched == null && unreachable) break;
     }
     _maybeKickRefill(diff);
     return offlinePuzzle(diff);
@@ -184,18 +183,14 @@ class PuzzleQueueService {
   // =========================
   static const _offlineServedKey = "offline.served";
 
-  /// After a network failure, skip Lichess for this long and go straight to
-  /// the built-in puzzles, so the user isn't kept waiting on timeouts.
-  static const offlineShortcut = Duration(minutes: 2);
-
-  DateTime? _lastNetworkFailureAt;
   LinkedHashSet<String>? _offlineServed;
   List<OfflinePuzzleRef>? _offlineRefs;
 
-  bool get _recentlyOffline {
-    final at = _lastNetworkFailureAt;
-    return at != null && DateTime.now().difference(at) < offlineShortcut;
-  }
+  /// True when the last Lichess request failed because Lichess couldn't be
+  /// reached (no internet, timeout or a server error), not because of a bad
+  /// puzzle. Only then should a built-in puzzle be used.
+  bool get lichessUnreachable => _lichessUnreachable;
+  bool _lichessUnreachable = false;
 
   /// Rating range of the built-in puzzles used for [diff].
   static (int, int) offlineRatingBand(String diff) => switch (diff) {
@@ -366,12 +361,10 @@ class PuzzleQueueService {
     // Try the next puzzle from the network if it isn't stored yet.
     final first = candidates.first;
     picked = _beginnerCache![first.id];
-    if (picked == null && !_recentlyOffline) {
-      picked = await _withRetry(
-        (timeout) => _fetchPuzzleByIdFromLichess(first.id, timeout: timeout),
-        interactive: true,
-      );
-    }
+    picked ??= await _withRetry(
+      (timeout) => _fetchPuzzleByIdFromLichess(first.id, timeout: timeout),
+      interactive: true,
+    );
     if (picked == null && _lastHttpStatus == 404) {
       // Lichess removed this one: skip it for good and try the next.
       _beginnerSeen!.add(first.id);
@@ -620,8 +613,10 @@ class PuzzleQueueService {
   Future<ChessPuzzle?> _withRetry(
     Future<ChessPuzzle?> Function(Duration timeout) fetch, {
     bool interactive = false,
+    void Function(bool unreachable)? onUnreachable,
   }) async {
     _lastHttpStatus = null;
+    _lichessUnreachable = false;
     var networkFailure = false;
     // Interactive: one retry at most, short timeout, no 60 s rate-limit wait,
     // so the user sees an error with Retry within about 20 seconds.
@@ -631,7 +626,7 @@ class PuzzleQueueService {
     for (int attempt = 0; attempt < maxAttempts; attempt++) {
       try {
         final result = await fetch(timeout);
-        _lastNetworkFailureAt = null;
+        onUnreachable?.call(false);
         return result;
       } on HttpException catch (e) {
         final msg = e.message;
@@ -639,6 +634,9 @@ class PuzzleQueueService {
         final code = m != null ? int.tryParse(m.group(1) ?? "") : null;
         _lastHttpStatus = code;
 
+        // Any refusal from Lichess counts as not reachable, except a single
+        // puzzle that no longer exists.
+        networkFailure = code != 404;
         if (interactive && code == 429) break;
         if (code != null && _shouldRetryStatus(code) && attempt < lastAttempt) {
           await Future.delayed(_retryDelay(attempt, code));
@@ -653,28 +651,36 @@ class PuzzleQueueService {
         }
         break;
       } on SocketException {
+        // No connection fails at once; the user shouldn't wait for a retry.
         networkFailure = true;
-        if (attempt < lastAttempt) {
+        if (!interactive && attempt < lastAttempt) {
+          await Future.delayed(_retryDelay(attempt, null));
+          continue;
+        }
+        break;
+      } on http.ClientException {
+        // http's wrapper for "no internet" and dropped connections.
+        networkFailure = true;
+        if (!interactive && attempt < lastAttempt) {
           await Future.delayed(_retryDelay(attempt, null));
           continue;
         }
         break;
       } on FormatException {
         // Bad data won't fix itself on a retry.
+        networkFailure = false;
         break;
       } on TypeError {
+        networkFailure = false;
         break;
       } catch (_) {
-        // Includes http's ClientException, which wraps "no internet".
-        networkFailure = true;
-        if (attempt < lastAttempt) {
-          await Future.delayed(_retryDelay(attempt, null));
-          continue;
-        }
+        // A puzzle the app couldn't read. Lichess itself was reached.
+        networkFailure = false;
         break;
       }
     }
-    if (networkFailure) _lastNetworkFailureAt = DateTime.now();
+    _lichessUnreachable = networkFailure;
+    onUnreachable?.call(networkFailure);
     return null;
   }
 

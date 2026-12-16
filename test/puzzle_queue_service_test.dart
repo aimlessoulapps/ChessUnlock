@@ -150,12 +150,14 @@ void main() {
       expect(await requestsFor(http.Response('slow down', 429)), 1);
     });
 
-    test('malformed JSON is not retried', () async {
-      expect(await requestsFor(http.Response('{not json', 200)), 1);
+    test('malformed JSON asks Lichess for another puzzle, 3 tries at most',
+        () async {
+      expect(await requestsFor(http.Response('{not json', 200)), 3);
     });
 
-    test('missing fields are not retried', () async {
-      expect(await requestsFor(http.Response(jsonEncode({}), 200)), 1);
+    test('missing fields ask Lichess for another puzzle, 3 tries at most',
+        () async {
+      expect(await requestsFor(http.Response(jsonEncode({}), 200)), 3);
     });
   });
 

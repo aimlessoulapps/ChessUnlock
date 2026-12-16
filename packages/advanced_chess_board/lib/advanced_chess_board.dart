@@ -27,6 +27,14 @@ class AdvancedChessBoard extends StatefulWidget {
   /// Squares to highlight as the last move, for apps that load positions
   /// from FEN and so have no move history on the board.
   final List<String> highlightedSquares;
+
+  /// A move to show sliding from its start square to its end square. The
+  /// board must already hold the position after the move. A new [id] starts
+  /// the slide again.
+  final BoardMoveAnimation? animatedMove;
+
+  /// How long [animatedMove] takes to slide across the board.
+  final Duration moveAnimationDuration;
   final List<ChessArrow> arrows;
 
   const AdvancedChessBoard({
@@ -39,6 +47,8 @@ class AdvancedChessBoard extends StatefulWidget {
     this.enableMoves = true,
     this.highlightLastMove = true,
     this.highlightedSquares = const [],
+    this.animatedMove,
+    this.moveAnimationDuration = const Duration(milliseconds: 400),
     this.arrows = const [],
     this.kingBackgroundColorOnCheckmate,
   });
@@ -47,11 +57,30 @@ class AdvancedChessBoard extends StatefulWidget {
   State<AdvancedChessBoard> createState() => _AdvancedChessBoardState();
 }
 
-class _AdvancedChessBoardState extends State<AdvancedChessBoard> {
+/// One move for [AdvancedChessBoard.animatedMove] to slide across the board.
+@immutable
+class BoardMoveAnimation {
+  const BoardMoveAnimation({
+    required this.from,
+    required this.to,
+    required this.id,
+  });
+
+  final String from;
+  final String to;
+
+  /// Changes for each new slide, so the same move can slide again.
+  final int id;
+}
+
+class _AdvancedChessBoardState extends State<AdvancedChessBoard>
+    with SingleTickerProviderStateMixin {
   late chess.Chess game;
   Set<String> legalMoves = {};
   String? selectedSquare;
   bool isPieceDragging = false;
+  late final AnimationController _moveSlide;
+  late final Animation<double> _moveSlideCurve;
 
   @override
   void initState() {
@@ -60,6 +89,70 @@ class _AdvancedChessBoardState extends State<AdvancedChessBoard> {
     if (widget.initialFEN != null) {
       widget.controller.loadGameFromFEN(widget.initialFEN!);
     }
+    _moveSlide = AnimationController(
+      vsync: this,
+      duration: widget.moveAnimationDuration,
+    )..addStatusListener((_) {
+        if (mounted) setState(() {});
+      });
+    _moveSlideCurve =
+        CurvedAnimation(parent: _moveSlide, curve: Curves.easeInOut);
+    if (widget.animatedMove != null) _moveSlide.forward(from: 0);
+  }
+
+  @override
+  void didUpdateWidget(covariant AdvancedChessBoard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _moveSlide.duration = widget.moveAnimationDuration;
+    final move = widget.animatedMove;
+    if (move == null) {
+      if (_moveSlide.isAnimating) _moveSlide.stop();
+      _moveSlide.value = 0;
+    } else if (move.id != oldWidget.animatedMove?.id) {
+      _moveSlide.forward(from: 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _moveSlide.dispose();
+    super.dispose();
+  }
+
+  /// The move sliding right now, if any.
+  BoardMoveAnimation? get _slidingMove =>
+      _moveSlide.isAnimating ? widget.animatedMove : null;
+
+  /// Top-left corner of [square] on a board with [squareSize] squares.
+  Offset _squareOffset(String square, double squareSize) {
+    final fileIndex = files.indexOf(square[0]);
+    final rankIndex = int.parse(square.substring(1)) - 1;
+    final white = widget.boardOrientation == PlayerColor.white;
+    final col = white ? fileIndex : 7 - fileIndex;
+    final row = white ? 7 - rankIndex : rankIndex;
+    return Offset(col * squareSize, row * squareSize);
+  }
+
+  Widget _buildSlidingPiece(double squareSize) {
+    final move = _slidingMove;
+    final piece = move == null ? null : game.get(move.to);
+    if (move == null || piece == null) return const SizedBox.shrink();
+    final start = _squareOffset(move.from, squareSize);
+    final end = _squareOffset(move.to, squareSize);
+    return AnimatedBuilder(
+      animation: _moveSlideCurve,
+      builder: (context, child) {
+        final at = Offset.lerp(start, end, _moveSlideCurve.value)!;
+        return Positioned(left: at.dx, top: at.dy, child: child!);
+      },
+      child: IgnorePointer(
+        child: ChessPieceWidget(
+          piece: piece,
+          squareSize: squareSize,
+          isBoardEnabled: false,
+        ),
+      ),
+    );
   }
 
   @override
@@ -73,6 +166,7 @@ class _AdvancedChessBoardState extends State<AdvancedChessBoard> {
           child: Stack(
             children: [
               _buildChessBoard(squareSize),
+              _buildSlidingPiece(squareSize),
               IgnorePointer(
                 child: CustomPaint(
                   painter: ArrowPainter(widget.arrows, widget.boardOrientation),
@@ -180,7 +274,8 @@ class _AdvancedChessBoardState extends State<AdvancedChessBoard> {
                   _buildLastMoveHighlight(square),
                 if (widget.highlightedSquares.contains(square))
                   Container(color: Colors.yellow.withAlpha(128)),
-                if (hasPiece) _buildPiece(square, squareSize, piece),
+                if (hasPiece && _slidingMove?.to != square)
+                  _buildPiece(square, squareSize, piece),
               ],
             ),
           ),
