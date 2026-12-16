@@ -402,6 +402,14 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
 
   // auto-check
   bool _isChecking = false;
+  bool _waitingForOpponent = false;
+
+  /// From and to squares of the last move played in the puzzle.
+  List<String> _lastMoveSquares = const [];
+
+  /// How long the opponent waits before replying, so the user can see
+  /// their own move land and then the reply.
+  static const _opponentReplyDelay = Duration(milliseconds: 750);
   Timer? _autoCheckTimer;
   Timer? _checkTimeout;
   int _checkToken = 0;
@@ -2040,6 +2048,8 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     _progressIndex = 0;
     _solved = false;
     _isChecking = false;
+    _waitingForOpponent = false;
+    _lastMoveSquares = const [];
     _pendingUserFen = null;
 
     _positionFen = engine.fen;
@@ -2060,6 +2070,9 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
 
     setState(() {});
   }
+
+  static List<String> _uciSquares(String uci) =>
+      uci.length >= 4 ? [uci.substring(0, 2), uci.substring(2, 4)] : const [];
 
   void _setBoardFen(String fen) {
     _suppressBoardListener = true;
@@ -2164,6 +2177,10 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
         _progressIndex = puzzle.solutionUci.length;
         _positionFen = mated.fen;
         _pendingUserFen = null;
+        final mate = mated.history.isEmpty ? null : mated.history.last.move;
+        _lastMoveSquares = mate == null
+            ? const []
+            : [mate.fromAlgebraic, mate.toAlgebraic];
         _setBoardFen(_positionFen);
         _markPuzzleSolved(puzzle, recordStats: true);
         _stopChecking();
@@ -2188,6 +2205,7 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     _progressIndex++;
     _positionFen = engine.fen;
     _pendingUserFen = null;
+    _lastMoveSquares = _uciSquares(expectedUci);
 
     if (_progressIndex >= puzzle.solutionUci.length) {
       _setBoardFen(_positionFen);
@@ -2201,7 +2219,10 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
     final replyUci = puzzle.solutionUci[_progressIndex];
     final replyToken = _checkToken;
     final replyProgressIndex = _progressIndex;
-    Future.delayed(const Duration(milliseconds: 250), () {
+    // Show the user's move on the board while the reply waits.
+    _setBoardFen(_positionFen);
+    setState(() => _waitingForOpponent = true);
+    Future.delayed(_opponentReplyDelay, () {
       if (!mounted ||
           replyToken != _checkToken ||
           !identical(_puzzle, puzzle) ||
@@ -2219,6 +2240,8 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
 
       _progressIndex++;
       _positionFen = engine.fen;
+      _waitingForOpponent = false;
+      _lastMoveSquares = _uciSquares(replyUci);
       _setBoardFen(_positionFen);
 
       if (_progressIndex >= puzzle.solutionUci.length) {
@@ -4039,6 +4062,9 @@ class _ChessUnlockShellState extends State<ChessUnlockShell>
               canUserMove: _canUserMove,
               userPlaysBlack: _userPlaysBlack,
               isChecking: _isChecking,
+              waitingForOpponent: _waitingForOpponent,
+              lastMoveSquares: _lastMoveSquares,
+              premium: _premiumStatusReady && _adFree,
               hintEnabled: _hintAvailable,
               hintStatusLabel:
                   _puzzleActionStatusLabel(_RewardedPuzzleAction.hint),

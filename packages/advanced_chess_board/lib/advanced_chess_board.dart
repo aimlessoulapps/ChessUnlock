@@ -23,6 +23,10 @@ class AdvancedChessBoard extends StatefulWidget {
   final ChessBoardController controller;
   final bool enableMoves;
   final bool highlightLastMove;
+
+  /// Squares to highlight as the last move, for apps that load positions
+  /// from FEN and so have no move history on the board.
+  final List<String> highlightedSquares;
   final List<ChessArrow> arrows;
 
   const AdvancedChessBoard({
@@ -34,6 +38,7 @@ class AdvancedChessBoard extends StatefulWidget {
     required this.controller,
     this.enableMoves = true,
     this.highlightLastMove = true,
+    this.highlightedSquares = const [],
     this.arrows = const [],
     this.kingBackgroundColorOnCheckmate,
   });
@@ -173,6 +178,8 @@ class _AdvancedChessBoardState extends State<AdvancedChessBoard> {
                   HighlightOverlay(hasPiece: hasPiece, squareSize: squareSize),
                 if (widget.highlightLastMove && game.history.isNotEmpty)
                   _buildLastMoveHighlight(square),
+                if (widget.highlightedSquares.contains(square))
+                  Container(color: Colors.yellow.withAlpha(128)),
                 if (hasPiece) _buildPiece(square, squareSize, piece),
               ],
             ),

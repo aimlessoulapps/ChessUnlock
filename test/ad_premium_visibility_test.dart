@@ -53,6 +53,30 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('Premium has no ad space on the puzzle screen', (tester) async {
+    await tester.pumpWidget(const MaterialApp(
+        home: Scaffold(
+            body: ScreenAdHeader(
+      title: 'Puzzle',
+      active: true,
+      adsDisabled: true,
+      reserveAdSpace: false,
+      screenName: 'puzzle',
+    ))));
+    expect(find.byKey(const ValueKey('puzzle-ad-space')), findsNothing);
+    expect(find.byType(NativeAdSlot), findsNothing);
+  });
+
+  test('puzzle themes read as words', () {
+    expect(puzzleThemeLabel('mateIn2'), 'Mate in 2');
+    expect(puzzleThemeLabel('MateIn1'), 'Mate in 1');
+    expect(puzzleThemeLabel('advancedPawn'), 'Advanced pawn');
+    expect(puzzleThemeLabel('discoveredAttack'), 'Discovered attack');
+    expect(puzzleThemeLabel('xRayAttack'), 'X-ray attack');
+    expect(puzzleThemeLabel('Fork'), 'Fork');
+    expect(puzzleThemeLabel('Tactics'), 'Tactics');
+  });
+
   for (final adsDisabled in [false, true]) {
     testWidgets('puzzle keeps the ad space when no ad loads '
         '(adsDisabled=$adsDisabled)', (tester) async {

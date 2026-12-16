@@ -37,6 +37,17 @@ enum AppThemeMode { system, dark, light }
 String titleCase(String s) =>
     s.isEmpty ? s : s[0].toUpperCase() + s.substring(1);
 
+/// A Lichess puzzle theme as people read it: "mateIn2" -> "Mate in 2",
+/// "advancedPawn" -> "Advanced pawn".
+String puzzleThemeLabel(String theme) {
+  if (theme.isEmpty) return theme;
+  if (theme.toLowerCase() == "xrayattack") return "X-ray attack";
+  final words = theme
+      .replaceAllMapped(RegExp(r"(?<=[a-z])(?=[A-Z0-9])"), (_) => " ")
+      .toLowerCase();
+  return titleCase(words);
+}
+
 String getDifficultyDisplayName(String difficulty) {
   return switch (difficulty.toLowerCase()) {
     // Internal level below Easiest; never offered in the difficulty list.
@@ -165,6 +176,10 @@ class ScreenAdHeader extends StatelessWidget {
   final bool adsDisabled;
   final String screenName;
 
+  /// Keep the puzzle ad's space even with no ad. Off for Premium users,
+  /// who never see ads.
+  final bool reserveAdSpace;
+
   const ScreenAdHeader({
     super.key,
     required this.title,
@@ -172,6 +187,7 @@ class ScreenAdHeader extends StatelessWidget {
     this.prewarmBanner = false,
     this.adsDisabled = false,
     required this.screenName,
+    this.reserveAdSpace = true,
   });
 
   @override
@@ -187,9 +203,9 @@ class ScreenAdHeader extends StatelessWidget {
               ),
         ),
         const SizedBox(height: 8),
-        if (screenName == 'puzzle')
-          // Keep the ad's space even when no ad loads (and for Premium), so
-          // the puzzle stays in the same place and never jumps.
+        if (screenName == 'puzzle' && (reserveAdSpace || !adsDisabled))
+          // Keep the ad's space even when no ad loads, so the puzzle stays
+          // in the same place and never jumps. Premium users have no space.
           SizedBox(
             key: const ValueKey('puzzle-ad-space'),
             height: NativeAdSlot.compactHeight,
@@ -1384,6 +1400,15 @@ class PuzzleTab extends StatelessWidget {
   final bool userPlaysBlack;
   final bool isChecking;
 
+  /// The user's move was right and the opponent's reply is coming.
+  final bool waitingForOpponent;
+
+  /// From and to squares of the last move played, highlighted on the board.
+  final List<String> lastMoveSquares;
+
+  /// Premium users never see ads, so the ad space is removed.
+  final bool premium;
+
   // Hint/Skip
   final bool hintEnabled;
   final String hintStatusLabel;
@@ -1414,6 +1439,9 @@ class PuzzleTab extends StatelessWidget {
     required this.canUserMove,
     required this.userPlaysBlack,
     required this.isChecking,
+    this.waitingForOpponent = false,
+    this.lastMoveSquares = const [],
+    this.premium = false,
     required this.hintEnabled,
     required this.hintStatusLabel,
     required this.onHint,
@@ -1441,6 +1469,7 @@ class PuzzleTab extends StatelessWidget {
             prewarmBanner: prewarmBanner,
             adsDisabled: adsDisabled,
             screenName: "puzzle",
+            reserveAdSpace: !premium,
           ),
           if (loadError != null)
             Padding(
@@ -1470,7 +1499,6 @@ class PuzzleTab extends StatelessWidget {
                     puzzle != null && !canUserMove && !solved ? 22.0 : 0.0;
                 final reservedHeight = 126.0 +
                     (puzzle != null ? 48.0 : 0.0) +
-                    (loading ? 40.0 : 0.0) +
                     (canUnlockApps ? 42.0 : 0.0) +
                     statusExtra;
                 final availableForBoard =
@@ -1486,8 +1514,9 @@ class PuzzleTab extends StatelessWidget {
                     constraints:
                         BoxConstraints(minHeight: constraints.maxHeight),
                     child: Align(
-                      // Centre the puzzle in the space below the ad.
-                      alignment: Alignment.center,
+                      // Centre the puzzle in the space below the ad, a
+                      // little above the middle so it looks centred.
+                      alignment: const Alignment(0, -0.3),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -1513,7 +1542,7 @@ class PuzzleTab extends StatelessWidget {
                                   children: [
                                     Expanded(
                                       child: Text(
-                                        puzzle!.type,
+                                        puzzleThemeLabel(puzzle!.type),
                                         style: Theme.of(context)
                                             .textTheme
                                             .titleSmall
@@ -1556,35 +1585,43 @@ class PuzzleTab extends StatelessWidget {
                                 ),
                               ),
                             ),
-                          if (loading)
-                            const Padding(
-                              padding: EdgeInsets.only(bottom: 6),
-                              child: SizedBox(
-                                width: 22,
-                                height: 22,
-                                child:
-                                    CircularProgressIndicator(strokeWidth: 3),
-                              ),
-                            ),
                           SizedBox.square(
                             dimension: boardSize,
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(16),
-                              child: BoardWithHintOverlay(
-                                userPlaysBlack: userPlaysBlack,
-                                hintFromSquare: hintFromSquare,
-                                hintBlinkOn: hintBlinkOn,
-                                child: AdvancedChessBoard(
-                                  controller: boardController,
-                                  boardOrientation: userPlaysBlack
-                                      ? PlayerColor.black
-                                      : PlayerColor.white,
-                                  enableMoves: canUserMove,
-                                  highlightLastMove: false,
-                                  lightSquareColor: const Color(0xFFE9E9E9),
-                                  darkSquareColor: const Color(0xFF2D6B55),
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(16),
+                                  child: BoardWithHintOverlay(
+                                    userPlaysBlack: userPlaysBlack,
+                                    hintFromSquare: hintFromSquare,
+                                    hintBlinkOn: hintBlinkOn,
+                                    child: AdvancedChessBoard(
+                                      controller: boardController,
+                                      boardOrientation: userPlaysBlack
+                                          ? PlayerColor.black
+                                          : PlayerColor.white,
+                                      enableMoves: canUserMove,
+                                      highlightLastMove: false,
+                                      highlightedSquares: lastMoveSquares,
+                                      lightSquareColor:
+                                          const Color(0xFFE9E9E9),
+                                      darkSquareColor:
+                                          const Color(0xFF2D6B55),
+                                    ),
+                                  ),
                                 ),
-                              ),
+                                if (loading)
+                                  // Over the board, so the board never moves.
+                                  const Center(
+                                    child: SizedBox(
+                                      width: 28,
+                                      height: 28,
+                                      child: CircularProgressIndicator(
+                                          strokeWidth: 3),
+                                    ),
+                                  ),
+                              ],
                             ),
                           ),
                           const SizedBox(height: 6),
@@ -1603,7 +1640,9 @@ class PuzzleTab extends StatelessWidget {
                           if (puzzle != null && !canUserMove && !solved) ...[
                             const SizedBox(height: 3),
                             Text(
-                              isChecking ? "Checking…" : "Locked",
+                              isChecking && !waitingForOpponent
+                                  ? "Checking…"
+                                  : "Opponent's move…",
                               style: Theme.of(context)
                                   .textTheme
                                   .bodySmall

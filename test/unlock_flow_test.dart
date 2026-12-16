@@ -223,13 +223,16 @@ void main() {
                     )
                     .first),
             ];
-        final baseline = positions();
-        expect(baseline.length, 8);
+        // Premium users have no ad space on the puzzle screen, so each
+        // subscription state keeps its own steady layout.
+        final baselines = <bool, List<Rect>>{true: positions()};
+        expect(baselines[true]!.length, 8);
         for (final premium in [false, true, false, true]) {
           adCalls.clear();
           client.emit(customer(premium: premium));
           await pumpFrames(tester);
-          expect(positions(), baseline);
+          final current = positions();
+          expect(current, baselines.putIfAbsent(premium, () => current));
           if (premium) {
             expect(
                 find.byType(NativeAdSlot, skipOffstage: false), findsNothing);
@@ -637,6 +640,33 @@ void main() {
     expect(puzzleTab(tester).loading, isFalse);
     expect(puzzleTab(tester).loadError, contains('try again'));
     expect(tester.takeException(), isNull);
+    await disposeApp(tester);
+  });
+
+  testWidgets('opponent replies after a pause and the last move is shown',
+      (tester) async {
+    final queue = _ControlledPuzzleQueue();
+    await launch(tester, TargetPlatform.android, premium: true, queue: queue);
+    queue.requests.single.$2.complete(const ChessPuzzle(
+        id: 'reply',
+        rating: 900,
+        type: 'mateIn2',
+        fen: startingFen,
+        solutionUci: ['e2e4', 'e7e5', 'g1f3']));
+    await pumpFrames(tester);
+    expect(find.text('Mate in 2', skipOffstage: false), findsOneWidget);
+    expect(puzzleTab(tester).boardController.makeMove(from: 'e2', to: 'e4'),
+        isTrue);
+    await pumpFrames(tester, 6); // The move is checked after 0.5 s.
+    expect(puzzleTab(tester).waitingForOpponent, isTrue);
+    expect(puzzleTab(tester).lastMoveSquares, ['e2', 'e4']);
+    expect(find.text("Opponent's move…", skipOffstage: false), findsOneWidget);
+    await pumpFrames(tester, 5); // Not yet: the reply waits 0.75 s.
+    expect(puzzleTab(tester).lastMoveSquares, ['e2', 'e4']);
+    await pumpFrames(tester, 4);
+    expect(puzzleTab(tester).waitingForOpponent, isFalse);
+    expect(puzzleTab(tester).lastMoveSquares, ['e7', 'e5']);
+    expect(puzzleTab(tester).canUserMove, isTrue);
     await disposeApp(tester);
   });
 
