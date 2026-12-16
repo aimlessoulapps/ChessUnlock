@@ -187,12 +187,27 @@ class ScreenAdHeader extends StatelessWidget {
               ),
         ),
         const SizedBox(height: 8),
-        if (!adsDisabled && screenName != 'home' && screenName != 'settings')
+        if (screenName == 'puzzle')
+          // Keep the ad's space even when no ad loads (and for Premium), so
+          // the puzzle stays in the same place and never jumps.
+          SizedBox(
+            key: const ValueKey('puzzle-ad-space'),
+            height: NativeAdSlot.compactHeight,
+            width: double.infinity,
+            child: adsDisabled
+                ? null
+                : NativeAdSlot(
+                    key: ValueKey('native-ad-slot-$screenName'),
+                    placement: NativePlacement.puzzle,
+                    active: active,
+                  ),
+          )
+        else if (!adsDisabled &&
+            screenName != 'home' &&
+            screenName != 'settings')
           NativeAdSlot(
             key: ValueKey('native-ad-slot-$screenName'),
-            placement: screenName == 'puzzle'
-                ? NativePlacement.puzzle
-                : NativePlacement.settings,
+            placement: NativePlacement.settings,
             active: active,
           ),
         const SizedBox(height: 8),
@@ -1471,8 +1486,10 @@ class PuzzleTab extends StatelessWidget {
                     constraints:
                         BoxConstraints(minHeight: constraints.maxHeight),
                     child: Align(
-                      alignment: Alignment.topCenter,
+                      // Centre the puzzle in the space below the ad.
+                      alignment: Alignment.center,
                       child: Column(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
                           if (puzzle != null)
                             Padding(

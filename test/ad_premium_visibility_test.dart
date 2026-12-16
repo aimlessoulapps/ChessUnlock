@@ -53,6 +53,33 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  for (final adsDisabled in [false, true]) {
+    testWidgets('puzzle keeps the ad space when no ad loads '
+        '(adsDisabled=$adsDisabled)', (tester) async {
+      const channel = MethodChannel('plugins.flutter.io/google_mobile_ads');
+      tester.binding.defaultBinaryMessenger.setMockMessageHandler(
+          channel.name,
+          (message) async =>
+              const StandardMethodCodec().encodeSuccessEnvelope(null));
+      addTearDown(() => tester.binding.defaultBinaryMessenger
+          .setMockMessageHandler(channel.name, null));
+      await tester.pumpWidget(MaterialApp(
+          home: Scaffold(
+              body: ScreenAdHeader(
+        title: 'Puzzle',
+        active: true,
+        adsDisabled: adsDisabled,
+        screenName: 'puzzle',
+      ))));
+      await tester.pump();
+      expect(
+          tester.getSize(find.byKey(const ValueKey('puzzle-ad-space'))).height,
+          NativeAdSlot.compactHeight);
+      expect(find.byType(NativeAdSlot), adsDisabled ? findsNothing : findsOne);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   for (final screen in ['puzzle']) {
     for (final size in [const Size(320, 568), const Size(430, 932)]) {
       testWidgets(
