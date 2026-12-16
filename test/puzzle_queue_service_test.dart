@@ -54,10 +54,10 @@ void main() {
     expect(result?.solutionUci, ['e7e5']);
   });
 
-  test('non-retryable network failure returns null for retry UI', () async {
+  test('non-retryable network failure serves a built-in puzzle', () async {
     SharedPreferences.setMockInitialValues({});
     final service = PuzzleQueueService(SharedPreferences.getInstance(),
-        difficultyOptions: ['normal']);
+        difficultyOptions: ['normal'], queueRefillWhenBelow: 0);
     var requests = 0;
     final result = await http.runWithClient(
         () => service.nextPuzzle('normal'),
@@ -65,7 +65,8 @@ void main() {
               requests++;
               return http.Response('unavailable', 403);
             }));
-    expect(result, isNull);
+    expect(result, isNotNull);
+    expect(result!.rating, inInclusiveRange(1350, 1649));
     expect(requests, 1);
   });
 
@@ -90,7 +91,8 @@ void main() {
       expect(first?.id, 'only');
       final second = await http.runWithClient(
           () => service.nextPuzzle('normal'), () => offline);
-      expect(second, isNull);
+      expect(second, isNotNull, reason: 'a built-in puzzle is served');
+      expect(second!.id, isNot('only'));
 
       // Also after the app restarts.
       final restarted = PuzzleQueueService(prefs,
@@ -98,7 +100,9 @@ void main() {
       await restarted.loadFromPrefs();
       final afterRestart = await http.runWithClient(
           () => restarted.nextPuzzle('normal'), () => offline);
-      expect(afterRestart, isNull);
+      expect(afterRestart, isNotNull);
+      expect(afterRestart!.id, isNot('only'));
+      expect(afterRestart.id, isNot(second.id));
     });
 
     test('a puzzle id already served is not served from the network',
@@ -121,7 +125,8 @@ void main() {
                 'game': {'pgn': 'e4 e5'},
               }),
               200)));
-      expect(result, isNull);
+      expect(result, isNotNull);
+      expect(result!.id, isNot('ply'));
     });
   });
 
@@ -137,7 +142,7 @@ void main() {
                 requests++;
                 return response;
               }));
-      expect(result, isNull);
+      expect(result?.id, isNot('ply'), reason: 'a built-in puzzle is served');
       return requests;
     }
 
@@ -145,12 +150,14 @@ void main() {
       expect(await requestsFor(http.Response('slow down', 429)), 1);
     });
 
-    test('malformed JSON is not retried', () async {
-      expect(await requestsFor(http.Response('{not json', 200)), 1);
+    test('malformed JSON asks Lichess for another puzzle, 3 tries at most',
+        () async {
+      expect(await requestsFor(http.Response('{not json', 200)), 3);
     });
 
-    test('missing fields are not retried', () async {
-      expect(await requestsFor(http.Response(jsonEncode({}), 200)), 1);
+    test('missing fields ask Lichess for another puzzle, 3 tries at most',
+        () async {
+      expect(await requestsFor(http.Response(jsonEncode({}), 200)), 3);
     });
   });
 

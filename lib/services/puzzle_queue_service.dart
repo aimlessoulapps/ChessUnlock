@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../ui.dart' show ChessPuzzle, titleCase;
 import 'beginner_puzzles.dart';
+import 'offline_puzzles.dart';
 
 const String startingFen =
     "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
@@ -77,10 +78,11 @@ class PuzzleQueueService {
     }
   }
 
-  /// Returns an unseen puzzle: from the stored offline buffer first, then
-  /// from Lichess. Returns null when neither has one (for example offline
-  /// with an empty buffer). It never re-serves a puzzle that was already
-  /// served, including the one the user just solved.
+  /// Returns a puzzle for [diff]: from the Lichess puzzles already stored on
+  /// the device first, then straight from Lichess. Only when Lichess can't
+  /// be reached does it use a built-in puzzle, so the user can always unlock
+  /// their apps. It never serves the puzzle the user just solved when
+  /// another one exists.
   Future<ChessPuzzle?> nextPuzzle(String diff) async {
     final q = _queueByDiff[diff] ??= <ChessPuzzle>[];
     if (q.isNotEmpty) {
@@ -89,23 +91,27 @@ class PuzzleQueueService {
       return next;
     }
 
-    // The user is waiting, so use a short timeout and fail fast.
-    final fetched = await _fetchOneWithRetry(diff, interactive: true);
-    if (fetched != null) {
-      final seen = _seenIdsByDiff[diff] ??= LinkedHashSet<String>();
-      if (seen.contains(fetched.id)) {
-        // Lichess served one we already used; let the refill find another.
+    final seen = _seenIdsByDiff[diff] ??= LinkedHashSet<String>();
+    // Lichess sends a new puzzle on every call, so a used or broken one is
+    // just asked for again. The user is waiting, so fail fast.
+    for (var tries = 0; tries < 3; tries++) {
+      var unreachable = false;
+      final fetched = await _withRetry(
+        (timeout) => _fetchOnePuzzleFromLichess(diff, timeout: timeout),
+        interactive: true,
+        onUnreachable: (value) => unreachable = value,
+      );
+      if (fetched != null && !seen.contains(fetched.id)) {
+        await _cacheLastPuzzleForDiff(diff, fetched);
+        _markSeen(diff, fetched.id);
+        await _persistSeen(diff);
         _maybeKickRefill(diff);
-        return null;
+        return fetched;
       }
-      await _cacheLastPuzzleForDiff(diff, fetched);
-      _markSeen(diff, fetched.id);
-      await _persistSeen(diff);
-      _maybeKickRefill(diff);
-      return fetched;
+      if (fetched == null && unreachable) break;
     }
-
-    return null;
+    _maybeKickRefill(diff);
+    return offlinePuzzle(diff);
   }
 
   void _persistQueuedDelivery(String diff, ChessPuzzle puzzle) {
@@ -169,6 +175,102 @@ class PuzzleQueueService {
     } finally {
       _refillingDiffs.remove(diff);
     }
+  }
+
+  // =========================
+  // Built-in offline puzzles (bundled with the app, from Lichess's CC0
+  // puzzle database), so a puzzle always loads without internet.
+  // =========================
+  static const _offlineServedKey = "offline.served";
+
+  LinkedHashSet<String>? _offlineServed;
+  List<OfflinePuzzleRef>? _offlineRefs;
+
+  /// True when the last Lichess request failed because Lichess couldn't be
+  /// reached (no internet, timeout or a server error), not because of a bad
+  /// puzzle. Only then should a built-in puzzle be used.
+  bool get lichessUnreachable => _lichessUnreachable;
+  bool _lichessUnreachable = false;
+
+  /// Rating range of the built-in puzzles used for [diff].
+  static (int, int) offlineRatingBand(String diff) => switch (diff) {
+    beginnerDifficulty => (0, 849),
+    "easiest" => (850, 1049),
+    "easier" => (1050, 1349),
+    "normal" => (1350, 1649),
+    "harder" => (1650, 1949),
+    "hardest" => (1950, 9999),
+    _ => (1350, 1649),
+  };
+
+  List<OfflinePuzzleRef> get _allOfflineRefs =>
+      _offlineRefs ??= offlinePuzzleRows
+          .map(OfflinePuzzleRef.tryParse)
+          .whereType<OfflinePuzzleRef>()
+          .toList(growable: false);
+
+  /// A built-in puzzle for [diff], for when Lichess can't be reached.
+  ///
+  /// Serves ones the user hasn't seen first, easiest first. Once every
+  /// built-in puzzle for the level has been used, it repeats the one used
+  /// longest ago, never the one just served. For the hidden Beginner level,
+  /// [minRating] keeps placement moving up when it can.
+  Future<ChessPuzzle?> offlinePuzzle(String diff, {int minRating = 0}) async {
+    final prefs = await _prefsFuture;
+    if (diff == beginnerDifficulty) await _loadBeginnerState();
+    final served = _offlineServed ??= LinkedHashSet<String>.from(
+      prefs.getStringList(_offlineServedKey) ?? const <String>[],
+    );
+    final (low, high) = offlineRatingBand(diff);
+    var band = [
+      for (final ref in _allOfflineRefs)
+        if (ref.rating >= low && ref.rating <= high && ref.rating >= minRating)
+          ref,
+    ];
+    if (band.isEmpty) {
+      band = [
+        for (final ref in _allOfflineRefs)
+          if (ref.rating >= low && ref.rating <= high) ref,
+      ];
+    }
+    if (band.isEmpty) return null;
+
+    final seenOnline = diff == beginnerDifficulty
+        ? (_beginnerSeen ?? const <String>{})
+        : (_seenIdsByDiff[diff] ?? const <String>{});
+    final justServed = served.isEmpty ? null : served.last;
+    final ids = {for (final ref in band) ref.id};
+
+    // Unseen ones first, in rating order; then the least recently used.
+    final order = <OfflinePuzzleRef>[
+      for (final ref in band)
+        if (!served.contains(ref.id) && !seenOnline.contains(ref.id)) ref,
+      for (final ref in band)
+        if (!served.contains(ref.id) && seenOnline.contains(ref.id)) ref,
+      for (final id in served)
+        if (ids.contains(id) && id != justServed)
+          band.firstWhere((ref) => ref.id == id),
+    ];
+    if (order.isEmpty) {
+      // Only the puzzle just served is left for this level.
+      order.addAll(band);
+    }
+
+    for (final ref in order) {
+      final puzzle = ref.toPuzzle();
+      if (puzzle == null) continue;
+      served
+        ..remove(ref.id)
+        ..add(ref.id);
+      await prefs.setStringList(_offlineServedKey, served.toList());
+      if (diff != beginnerDifficulty && _seenIdsByDiff.containsKey(diff)) {
+        _markSeen(diff, puzzle.id);
+        await _persistSeen(diff);
+      }
+      await _cacheLastPuzzleForDiff(diff, puzzle);
+      return puzzle;
+    }
+    return null;
   }
 
   // =========================
@@ -511,8 +613,11 @@ class PuzzleQueueService {
   Future<ChessPuzzle?> _withRetry(
     Future<ChessPuzzle?> Function(Duration timeout) fetch, {
     bool interactive = false,
+    void Function(bool unreachable)? onUnreachable,
   }) async {
     _lastHttpStatus = null;
+    _lichessUnreachable = false;
+    var networkFailure = false;
     // Interactive: one retry at most, short timeout, no 60 s rate-limit wait,
     // so the user sees an error with Retry within about 20 seconds.
     final maxAttempts = interactive ? 2 : 4;
@@ -520,13 +625,18 @@ class PuzzleQueueService {
     final timeout = interactive ? interactiveTimeout : backgroundTimeout;
     for (int attempt = 0; attempt < maxAttempts; attempt++) {
       try {
-        return await fetch(timeout);
+        final result = await fetch(timeout);
+        onUnreachable?.call(false);
+        return result;
       } on HttpException catch (e) {
         final msg = e.message;
         final m = RegExp(r"HTTP\s+(\d+)").firstMatch(msg);
         final code = m != null ? int.tryParse(m.group(1) ?? "") : null;
         _lastHttpStatus = code;
 
+        // Any refusal from Lichess counts as not reachable, except a single
+        // puzzle that no longer exists.
+        networkFailure = code != 404;
         if (interactive && code == 429) break;
         if (code != null && _shouldRetryStatus(code) && attempt < lastAttempt) {
           await Future.delayed(_retryDelay(attempt, code));
@@ -534,30 +644,43 @@ class PuzzleQueueService {
         }
         break;
       } on TimeoutException {
+        networkFailure = true;
         if (attempt < lastAttempt) {
           await Future.delayed(_retryDelay(attempt, null));
           continue;
         }
         break;
       } on SocketException {
-        if (attempt < lastAttempt) {
+        // No connection fails at once; the user shouldn't wait for a retry.
+        networkFailure = true;
+        if (!interactive && attempt < lastAttempt) {
+          await Future.delayed(_retryDelay(attempt, null));
+          continue;
+        }
+        break;
+      } on http.ClientException {
+        // http's wrapper for "no internet" and dropped connections.
+        networkFailure = true;
+        if (!interactive && attempt < lastAttempt) {
           await Future.delayed(_retryDelay(attempt, null));
           continue;
         }
         break;
       } on FormatException {
         // Bad data won't fix itself on a retry.
+        networkFailure = false;
         break;
       } on TypeError {
+        networkFailure = false;
         break;
       } catch (_) {
-        if (attempt < lastAttempt) {
-          await Future.delayed(_retryDelay(attempt, null));
-          continue;
-        }
+        // A puzzle the app couldn't read. Lichess itself was reached.
+        networkFailure = false;
         break;
       }
     }
+    _lichessUnreachable = networkFailure;
+    onUnreachable?.call(networkFailure);
     return null;
   }
 
@@ -621,6 +744,66 @@ class PuzzleQueueService {
       final dynamic result = game.move({
         'from': from,
         'to': to,
+        if (promo != null) 'promotion': promo,
+      });
+      return result == true;
+    } catch (_) {
+      return false;
+    }
+  }
+}
+
+/// One built-in puzzle, kept as its raw row until it is needed.
+class OfflinePuzzleRef {
+  const OfflinePuzzleRef(this.id, this.rating, this._row);
+
+  final String id;
+  final int rating;
+  final String _row;
+
+  static OfflinePuzzleRef? tryParse(String row) {
+    final parts = row.split("|");
+    if (parts.length != 5) return null;
+    final rating = int.tryParse(parts[3]);
+    if (rating == null || parts[0].isEmpty) return null;
+    return OfflinePuzzleRef(parts[0], rating, row);
+  }
+
+  /// The puzzle as the app plays it: the opponent's first move is applied,
+  /// so the position has the user to move and the solution starts with the
+  /// user's move. Returns null if any move is illegal.
+  ChessPuzzle? toPuzzle() {
+    final parts = _row.split("|");
+    final moves = parts[2].split(" ").where((m) => m.isNotEmpty).toList();
+    if (moves.length < 2) return null;
+    try {
+      final game = ch.Chess();
+      if (!game.load(parts[1])) return null;
+      if (!_applyUciMove(game, moves.first)) return null;
+      final fen = game.fen;
+      final solution = moves.sublist(1);
+      for (final move in solution) {
+        if (!_applyUciMove(game, move)) return null;
+      }
+      return ChessPuzzle(
+        id: id,
+        rating: rating,
+        type: titleCase(parts[4]),
+        fen: fen,
+        solutionUci: solution,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static bool _applyUciMove(ch.Chess game, String uci) {
+    if (uci.length < 4) return false;
+    final promo = uci.length >= 5 ? uci[4].toLowerCase() : null;
+    try {
+      final dynamic result = game.move({
+        'from': uci.substring(0, 2),
+        'to': uci.substring(2, 4),
         if (promo != null) 'promotion': promo,
       });
       return result == true;

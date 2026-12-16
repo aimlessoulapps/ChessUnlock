@@ -6,6 +6,9 @@ import '../services/native_ad_cache.dart';
 class NativeAdSlot extends StatefulWidget {
   const NativeAdSlot(
       {super.key, required this.placement, required this.active});
+
+  /// Height of the small ad on the puzzle screen.
+  static const compactHeight = 54.0;
   final NativePlacement placement;
   final bool active;
   @override
@@ -81,7 +84,9 @@ class _NativeAdSlotState extends State<NativeAdSlot> {
       padding: EdgeInsets.symmetric(
           vertical: widget.placement.usesMediaLayout ? 8 : 0),
       child: SizedBox(
-          height: widget.placement.usesMediaLayout ? 240 : 54,
+          height: widget.placement.usesMediaLayout
+              ? 240
+              : NativeAdSlot.compactHeight,
           width: double.infinity,
           child: AdWidget(key: ObjectKey(ad), ad: ad)),
     );
